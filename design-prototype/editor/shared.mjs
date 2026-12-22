@@ -42,6 +42,8 @@ export const states = {
   rejected: "Отклонено",
 };
 export const onAir = ["air", "greetings", "cards"];
+export const chatIntervals = [0, 1, 5, 20, 30];
+export const busyMessage = "Сейчас очень много запросов. Попробуй ещё раз чуть позже.";
 export const chatModerator = "Модератор";
 export const chatBlockKey = (author) => "chat/" + author;
 export const queues = Object.keys(sections).slice(0, 8);

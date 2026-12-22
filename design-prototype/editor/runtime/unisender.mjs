@@ -51,12 +51,20 @@ export function createUniSenderTransport(smtp, backendId, senders) {
       const code = Number.isSafeInteger(receipt?.code) && receipt.code >= 0 && receipt.code <= 99999 ? receipt.code : null;
       const jobId = typeof receipt?.job_id === "string" && uniSenderJobId.test(receipt.job_id) ? receipt.job_id : null;
       const rejected = receipt?.failed_emails?.[to.address];
-      function fail(mailFailure, reason) {
+      function fail(mailFailure, reason, retryAfterMs) {
         throw Object.assign(Error("Не удалось подтвердить приём письма через UniSender Go"), {
-          mailFailure, provider: { jobId, http, code, reason },
+          mailFailure, retryAfterMs, provider: { jobId, http, code, reason },
         });
       }
-      if (http === 429) fail("transient", "rate_limit");
+      if (http === 429) {
+        const value = response.headers.get("retry-after")?.trim() || "";
+        const ms = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+        fail("transient", "rate_limit", ms > 0 ? Math.min(ms, 86400000) : undefined);
+      }
+      // UniSender returns a definitive rejection on account/domain quota exhaustion.
+      // Let the worker pause the queue before probing again.
+      if (http === 403 && [901, 902, 905, 1599].includes(code) && !jobId)
+        fail("transient", "provider_quota", 300000);
       if (isRecipientFailure(rejected)) fail("rejected", rejected);
       if (code === 204) fail("rejected", "recipient_rejected");
       if (http >= 400 && http < 500 && http !== 408) fail("rejected", "request_rejected");

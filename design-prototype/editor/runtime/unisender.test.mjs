@@ -38,6 +38,31 @@ test("UniSender backend is selected per message and the inline banner stays link
   assert.equal(message.global_metadata.mts_message_id, letter.messageId);
 });
 
+test("429 respects Retry-After in seconds and HTTP dates without resubmitting", async context => {
+  const now = Date.parse("2026-01-01T12:00:00Z");
+  context.mock.timers.enable({ apis: ["Date"], now });
+  const transport = createUniSenderTransport(smtp, "54357", [sender]);
+  for (const [value, retryAfterMs] of [["15", 15000], [new Date(now + 6000).toUTCString(), 6000], ["invalid", undefined]]) {
+    const fetcher = context.mock.method(globalThis, "fetch", async () =>
+      new Response("", { status: 429, headers: { "Retry-After": value } }));
+    await assert.rejects(transport.sendMail(letter), { mailFailure: "transient", retryAfterMs });
+    assert.equal(fetcher.mock.callCount(), 1);
+    fetcher.mock.restore();
+  }
+});
+
+test("Only explicit account or domain quota rejections trigger a shared pause", async context => {
+  const transport = createUniSenderTransport(smtp, "54357", [sender]);
+  for (const code of [901, 902, 905, 1599, 903]) {
+    const fetcher = context.mock.method(globalThis, "fetch", async () =>
+      Response.json({ status: "error", code }, { status: 403 }));
+    await assert.rejects(transport.sendMail(letter), code === 903
+      ? { mailFailure: "rejected" }
+      : { mailFailure: "transient", retryAfterMs: 300000, provider: { http: 403, code, jobId: null, reason: "provider_quota" } });
+    fetcher.mock.restore();
+  }
+});
+
 test("A backend rejection fails the mail without a fallback submission", async context => {
   const fetcher = context.mock.method(globalThis, "fetch", async () => Response.json({
     status: "error", code: 213,

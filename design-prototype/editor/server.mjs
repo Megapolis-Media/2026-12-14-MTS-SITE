@@ -168,7 +168,9 @@ export function editorServer(folder, { publicOrigin, sendParticipantMail,
       const responseBytes = Number.isSafeInteger(responseSize) && responseSize >= 0 ? responseSize : undefined;
       if (requestBytes) metrics?.bytes?.(mediaOperation, "in", requestBytes);
       if (responseBytes) metrics?.bytes?.(mediaOperation, "out", responseBytes);
-      const log = status >= 500 || mediaOperation !== null || (post && resource !== "/local/state");
+      // Count all rejections, but do not amplify a burst with a log line for every attempt.
+      const expectedLimit = ["ADMISSION_BUSY", "CHAT_BUSY", "CHAT_SLOW", "CHAT_PAUSED", "MAIL_QUEUE_FULL", "MAIL_PROVIDER_BUSY", "DATABASE_BUSY"].includes(failureCode);
+      const log = !expectedLimit && (status >= 500 || mediaOperation !== null || (post && resource !== "/local/state"));
       trace("http", outcome, { status, code: failureCode, requestBytes, responseBytes }, log);
       metrics?.observe(post && resource !== "/local/state" ? "write_seconds" : "read_seconds",
         (performance.now() - start) / 1000);
@@ -235,7 +237,8 @@ export function editorServer(folder, { publicOrigin, sendParticipantMail,
           "Запрос отклонен",
           403,
         );
-      const release = admit(req);
+      const release = await admit(req);
+      let releaseChat;
       try {
         if (cardGenerationSubmit) await checkCardUpload(req.headers);
         if (!post && adminPreview) {
@@ -277,6 +280,7 @@ export function editorServer(folder, { publicOrigin, sendParticipantMail,
         } else if (post) {
           b = await body(req, cardGenerationSubmit ? cardRequestLimit : undefined);
           if (path === "/local/entry") {
+            if (b.kind === "chat") releaseChat = admit(req, "chat");
             if (b.kind === "cards") {
               mediaOperation = "card_upload";
               if (typeof b.generationJob === "string" && operationId.test(b.generationJob)) jobId = b.generationJob;
@@ -289,7 +293,8 @@ export function editorServer(folder, { publicOrigin, sendParticipantMail,
         const capacity = cardGenerationSubmit ? await cardCapacity?.() : null;
         const read = !post || ["/local/state", "/local/mail-status", "/local/account-link", "/local/telemetry"].includes(path);
         const result = await database.transaction(read, async (db) => {
-          const settings = await db.get("SELECT * FROM settings WHERE id=1");
+          // A pause waits for earlier chat writes. Later ones must see the new mode.
+          const settings = await db.get("SELECT * FROM settings WHERE id=1" + (db.pg && releaseChat ? " FOR SHARE" : ""));
           const config = JSON.parse(settings.data);
           const context = {
             settings, config, b, post, root, uploadDocument, publicOrigin, accounts, sendParticipantMail, metrics, initialAdmins,
@@ -334,8 +339,10 @@ export function editorServer(folder, { publicOrigin, sendParticipantMail,
         if (operation === "card_upload" && (result.code ?? 200) < 300 && Number.isSafeInteger(result.content.id)) {
           cardId = result.content.id;
         }
+        if (operation === "entry_chat" && result.code < 300) metrics?.inc(result.replay ? "chat_replay" : "chat_accepted");
         send(result.content, result.type, result.code);
       } finally {
+        releaseChat?.();
         if (res.writableEnded && !res.writableFinished && !res.destroyed) res.once("close", release);
         else release();
       }
@@ -353,7 +360,8 @@ export function editorServer(folder, { publicOrigin, sendParticipantMail,
       }
       if (res.headersSent || res.destroyed) return;
       if (status === 429 || status === 503) res.setHeader("Retry-After", String(e.retryAfter || 3));
-      if (status >= 500) console.error("API error", status, e.code ?? e.name);
+      if (failureCode === "MAIL_QUEUE_FULL") metrics?.inc("mail_queue_full");
+      if (status >= 500 && !["ADMISSION_BUSY", "DATABASE_BUSY", "MAIL_QUEUE_FULL", "MAIL_PROVIDER_BUSY"].includes(failureCode)) console.error("API error", status, e.code ?? e.name);
       send({ error: e.http ? e.message : "Не удалось выполнить операцию",
         ...(e.publicCode ? { code: e.publicCode } : {}), ...(e.retryAfter ? { retryAfterSeconds: e.retryAfter } : {}),
       }, undefined, status);

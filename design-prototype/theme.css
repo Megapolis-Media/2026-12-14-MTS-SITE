@@ -960,6 +960,11 @@ aside {
   flex: 1;
   min-width: 0;
 }
+.chatForm .chatHint {
+  flex: 0 0 100%;
+  font-size: 14px;
+  line-height: 1.3;
+}
 .chatForm .error {
   flex: 0 0 100%;
   margin: 0;

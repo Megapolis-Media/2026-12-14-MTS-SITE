@@ -574,9 +574,12 @@ button.aired {
 }
 .compose {
   display: grid;
-  grid-template-columns: minmax(120px, 1fr) 3fr auto;
+  grid-template-columns: minmax(125px, 1fr) minmax(120px, 1fr) 2fr auto;
   align-items: end;
   gap: 12px;
+}
+.compose .chatModeHelp {
+  grid-column: 1 / -1;
 }
 .answerPanel {
   overflow-wrap: anywhere;
@@ -1289,6 +1292,7 @@ dialog .between {
   .compose {
     grid-template-columns: 1fr 2fr;
   }
+  .compose label:nth-of-type(3),
   .compose button {
     grid-column: 1/-1;
   }

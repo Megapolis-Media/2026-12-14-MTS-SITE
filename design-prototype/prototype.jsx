@@ -1046,11 +1046,35 @@ function Chat({ large = false }) {
     [unread, badge] = state(0),
     [up, scrolled] = state(false),
     list = ref(),
+    lastSeen = ref(),
     locked = phase !== 0 && phase <= 7;
   const input = s.chatDraft,
     profanity = chatProfanityError(input),
     type = (chatDraft) => patch({ chatDraft }),
-    paused = !!s.blocked || !!s.chatBlocked || ["pause", "block"].includes(s.chatMode);
+    mode = linked ? portal.config.chatMode : 0,
+    onPause = mode === "paused" || s.chatMode === "pause",
+    paused = onPause || !!s.blocked || !!s.chatBlocked || s.chatMode === "block",
+    interval = Number.isInteger(mode) ? mode : 0;
+  const [now, tick] = state(Date.now);
+  const retryAt = s.chatRetryMode == null || s.chatRetryMode === mode ? s.chatRetryAt || 0 : 0;
+  const nextSend = Math.max(retryAt,
+    interval && s.chatSentAt ? s.chatSentAt + interval * 1000 - portal.clockOffset : 0);
+  const remaining = Math.max(0, Math.ceil((nextSend - now) / 1000));
+  effect(() => {
+    if (!nextSend) return;
+    let timer;
+    function update() {
+      const current = Date.now();
+      tick(current);
+      if (current < nextSend) timer = setTimeout(update, Math.min(1000, nextSend - current));
+    }
+    update();
+    return () => clearTimeout(timer);
+  }, [nextSend]);
+  const hint = s.chatSending ? "Отправляем…"
+    : remaining && retryAt > now ? s.chatError + " Можно повторить через " + remaining + " с."
+    : remaining ? "Можно отправить через " + remaining + " с."
+    : interval ? "Медленный режим · одно сообщение раз в " + interval + " с" : "";
   const chatStatus = offline ? "Нет связи" : after ? "Только чтение" : null;
   const bottom = () => {
     if (list.current) list.current.scrollTop = list.current.scrollHeight;
@@ -1059,19 +1083,30 @@ function Chat({ large = false }) {
   };
   useLayoutEffect(bottom, [large, phase, offline]);
   useLayoutEffect(() => {
-    if (!up || !s.posts.at(-1)?.host) bottom();
-    else badge((n) => n + 1);
-  }, [s.posts.length]);
+    const previous = lastSeen.current;
+    lastSeen.current = s.posts.at(-1)?.id;
+    if (!up || s.posts.at(-1)?.mine) bottom();
+    else {
+      const added = s.posts.filter(post => post.id > previous).length;
+      badge(n => n + added);
+    }
+  }, [s.posts.at(-1)?.id]);
   const post = (id) => {
     const text = id ? s.posts.find((message) => message.id === id)?.text || "" : input.trim();
-    if (!text || paused || chatProfanityError(text)) return;
+    if (!text || paused || s.chatSending || nextSend > Date.now() || chatProfanityError(text)) return;
     if (linked) {
       if (offline) return notify("Нет связи. Текст сохранён");
-      type("");
-      portal.submit("chat", { text }).catch((e) => {
-        patch((old) => ({ chatDraft: old.chatDraft || text }));
-        notify(e.message);
-      });
+      patch({ chatSending: true, chatRetryAt: 0 });
+      portal.submit("chat", { text }).then(({ created }) => {
+        patch(old => ({ chatDraft: old.chatDraft === input ? "" : old.chatDraft,
+          chatSentAt: Math.max(old.chatSentAt || 0, created || Date.now() + portal.clockOffset) }));
+      }).catch(e => {
+        if (e.retryAfterSeconds) {
+          const chatError = e.code === "CHAT_SLOW" ? "Медленный режим." : e.message;
+          patch({ chatError, chatRetryMode: e.code === "CHAT_SLOW" ? mode : null,
+            chatRetryAt: Date.now() + e.retryAfterSeconds * 1000 });
+        } else notify(e.message);
+      }).finally(() => patch({ chatSending: false }));
       return;
     }
     const key = id || Date.now();
@@ -1190,8 +1225,8 @@ function Chat({ large = false }) {
       {!locked &&
         !after &&
         (paused ? (
-          <p className="pauseNote">
-            {s.chatMode === "pause"
+          <p className="pauseNote" role="status">
+            {onPause
               ? "В чате пауза. Сообщения можно читать."
               : "Отправка временно ограничена модератором."}
           </p>
@@ -1212,9 +1247,10 @@ function Chat({ large = false }) {
               value={input}
               onChange={(e) => type(e.target.value)}
             />
-            <Btn type="submit" aria-label="Отправить" disabled={!input.trim() || Boolean(profanity)}>
+            <Btn type="submit" aria-label="Отправить" disabled={s.chatSending || remaining > 0 || !input.trim() || Boolean(profanity)}>
               <Send />
             </Btn>
+            {hint && <span className="chatHint" role="status">{hint}</span>}
             <ErrorText id="chat-profanity-error" text={profanity} />
           </form>
         ))}

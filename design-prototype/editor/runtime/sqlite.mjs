@@ -82,7 +82,9 @@ export function sqliteStore(folder, publicOrigin) {
   function rate(key, max, interval) {
     const now = Date.now();
     if (!limits.has(key) || limits.get(key).end <= now) limits.set(key, { end: now + interval, hits: 0 });
-    check(++limits.get(key).hits <= max, "Слишком много попыток. Попробуйте позже", 429);
+    const bucket = limits.get(key);
+    if (++bucket.hits > max) throw Object.assign(Error("Слишком много попыток. Попробуйте позже"),
+      { http: 429, retryAfter: Math.ceil((bucket.end - now) / 1000) });
   }
   function mailRate(address, device) {
     const now = Date.now();

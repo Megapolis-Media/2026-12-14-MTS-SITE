@@ -22,6 +22,7 @@ const reasons = {
   AUTH_ADDRESS_NOT_ALLOWED: "Адрес вне списка разрешённых", EMAIL_ALREADY_REGISTERED: "Аккаунт уже зарегистрирован",
   AUTH_REGISTRATION_PENDING: "У участника уже есть действующая ссылка подтверждения",
   AUTH_MAIL_RATE_LIMITED: "Слишком частые запросы", MAIL_QUEUE_FULL: "Очередь писем заполнена",
+  MAIL_PROVIDER_BUSY: "Приём писем приостановлен", provider_quota: "Исчерпан лимит почтового провайдера",
   NOTICE_UNAVAILABLE: "Не удалось поставить уведомление в очередь", validation: "Данные формы не прошли проверку",
   access_denied: "Запрос отклонён", conflict: "Конфликт данных", rate_limit: "Слишком частые запросы",
   service_error: "Ошибка сервиса", retry: "Запланирована повторная отправка", replaced: "Письмо заменено новым",

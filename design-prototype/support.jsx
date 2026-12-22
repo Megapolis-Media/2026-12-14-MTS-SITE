@@ -1,4 +1,5 @@
 // Loaded by the existing dialog only after the visitor opens technical support.
+import { busyMessage } from "./editor/shared.mjs";
 import { startInteraction } from "./telemetry";
 
 const statuses = { NEW: "Ожидает ответа", IN_PROGRESS: "В работе", CLOSED: "Закрыто" };
@@ -65,7 +66,7 @@ export function createSupport({ h, state, ref, effect, Line, Btn, ErrorText }) {
           fail("Проверяем соединение…");
           delay = Math.min(delay * 2 ** ++failures, 120000);
         }
-        timer = setTimeout(poll, delay);
+        timer = setTimeout(poll, delay * (1 + Math.random() * 0.2));
       }
       poll();
       return () => { controller.abort(); clearTimeout(timer); };
@@ -85,7 +86,7 @@ export function createSupport({ h, state, ref, effect, Line, Btn, ErrorText }) {
         add([message]);
         retry.current = null;
         edit("");
-      } catch { fail("Ответ не отправлен. Повтори попытку."); }
+      } catch (e) { fail([429, 503].includes(e.status) ? busyMessage : "Ответ не отправлен. Повтори попытку."); }
       finally { sending(false); }
     }
 
@@ -141,7 +142,7 @@ export function createSupport({ h, state, ref, effect, Line, Btn, ErrorText }) {
       working(true); fail("");
       try { await action(); }
       catch (e) {
-        fail(e.status === 429 ? "Слишком много попыток. Попробуй позже." :
+        fail([429, 503].includes(e.status) ? busyMessage :
           e.status === 401 && view === "recover" ? "Код неверный или истёк. Проверь его и попробуй ещё раз." :
           e.status === 400 || e.status === 422 ? "Проверь введённые данные." : failure);
       } finally { working(false); }

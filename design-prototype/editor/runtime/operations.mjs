@@ -14,7 +14,7 @@ const routes = new Map([
   ["/local/account-logout", "account_logout"], ["/admin/api/statistics", "editor_statistics"],
   ["/admin/api/daily-report", "daily_report"], ["/admin/api/users-export", "users_export"], ["/admin/api/open-final", "open_final"],
   ["/admin/api/answer-key", "answer_key"], ["/admin/api/answer-draw", "answer_draw"],
-  ["/admin/api/edit", "moderation"], ["/admin/api/message", "moderator_message"],
+  ["/admin/api/edit", "moderation"], ["/admin/api/message", "moderator_message"], ["/admin/api/chat-mode", "chat_mode"],
   ["/admin/api/user-reset-advent", "advent_reset"], ["/admin/api/user-reset-card-limit", "card_limit_reset"], ["/admin/api/user-role", "user_role"],
   ["/admin/api/account-invite", "account_invite"],
   ["/admin/api/registration-requests", "registration_requests"], ["/admin/api/registration-history", "registration_history"],

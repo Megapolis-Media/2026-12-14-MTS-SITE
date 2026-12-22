@@ -25,7 +25,7 @@ import {
 } from "lucide-react";
 import {
   regions, states, sections, queues, onAir, csv, keyFor, trackKey, topTracks, phaseAt,
-  adminPreviewPath, siteDocuments, documentUrl, maxDocumentBytes, chatBlockKey, chatModerator, storyLeaderLimit,
+  adminPreviewPath, siteDocuments, documentUrl, maxDocumentBytes, chatIntervals, chatBlockKey, chatModerator, storyLeaderLimit,
 } from "./shared.mjs";
 import { topics, quizResults, forecastStations, jingle } from "../content.js";
 import { AnswerPanel } from "./answer-panel";
@@ -147,6 +147,10 @@ function Panel() {
       else fail("Нет связи с кабинетом. Проверьте локальный сервер.");
     }
   }
+  function applyChatMode({ version, mode }) {
+    set(old => old && old.version < version
+      ? { ...old, version, config: { ...old.config, chatMode: mode } } : old);
+  }
   function start() {
     api("session")
       .then((info) => {
@@ -205,6 +209,9 @@ function Panel() {
       }
     }
     const channel = watch("/admin/ws", refresh, (events) => {
+      for (const event of events) if (event.type === "chatRevision") applyChatMode(event);
+      events = events.filter(event => !["chatRevision", "chatMode"].includes(event.type));
+      if (!events.length) return;
       if (events.some((event) => !event.id)) return true;
       for (const event of events) pending.add(event.id);
       timer ??= setTimeout(flush, 300);
@@ -222,7 +229,8 @@ function Panel() {
     lock(true);
     try {
       const result = await api(action, fields);
-      await refresh();
+      if (action === "chat-mode") applyChatMode(result);
+      else await refresh();
       if (msg) toast(msg);
       return result;
     } catch (e) {
@@ -348,7 +356,7 @@ function Modal({ title, children, close }) {
     </dialog>
   );
 }
-function Composer({ mutate, busy, enabled }) {
+function Composer({ mutate, busy, enabled, data }) {
   const [text, type] = state("");
   return (
     <form
@@ -358,6 +366,17 @@ function Composer({ mutate, busy, enabled }) {
         if (await mutate("message", { text }, "Сообщение опубликовано в чате")) type("");
       }}
     >
+      <label>
+        Режим чата
+        <select disabled={busy || !enabled} value={data.config.chatMode ?? 0}
+          onChange={e => {
+            const mode = e.target.value === "paused" ? "paused" : Number(e.target.value);
+            mutate("chat-mode", { mode, version: data.version }, "Режим чата изменён");
+          }}>
+          {chatIntervals.map(n => <option key={n} value={n}>{n ? "Раз в " + n + " с" : "Обычный"}</option>)}
+          <option value="paused">Пауза</option>
+        </select>
+      </label>
       <label>
         Подпись
         <input value={chatModerator} readOnly />
@@ -374,6 +393,9 @@ function Composer({ mutate, busy, enabled }) {
       <button className="primary" disabled={!enabled || busy || !text.trim()}>
         {enabled ? "Написать в чат" : "Чат отключён"}
       </button>
+      {enabled && <small className="chatModeHelp">{data.config.chatMode === "paused"
+        ? "Приём приостановлен. Участники могут читать чат, модератор может писать."
+        : "Интервал действует для каждого участника. Модератор может писать без пауз."}</small>}
     </form>
   );
 }

@@ -1,3 +1,4 @@
+import { busyMessage } from "../shared.mjs";
 import { check, digest } from "./common.mjs";
 import { assertMailCapacity, enqueueMail, mailStatus } from "./mail.mjs";
 
@@ -31,13 +32,20 @@ export function postgresStore({ pool, key, rate, mailRate, forget, redis, metric
     ready: () => pool.query("SELECT cursor FROM runtime_state WHERE id=1"),
     async transaction(read, fn) {
       const start = performance.now();
-      const client = await pool.connect();
-      metrics?.observe("pool_wait_seconds", (performance.now() - start) / 1000);
+      let client;
+      try {
+        client = await pool.connect();
+      } catch (cause) {
+        metrics?.inc("pool_acquire_failed");
+        throw Object.assign(Error(busyMessage, { cause }), { http: 503, publicCode: "DATABASE_BUSY", retryAfter: 3 });
+      } finally {
+        metrics?.observe("pool_wait_seconds", (performance.now() - start) / 1000);
+      }
       let broken = false;
       try {
         await client.query(read ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" : "BEGIN");
         const ops = postgresQueries(client);
-        let receipt;
+        let receipt, mailReserved = false;
         const result = await fn({
           ...ops, pg: true, rate, mailRate, forget,
           async statistics(load) {
@@ -49,8 +57,15 @@ export function postgresStore({ pool, key, rate, mailRate, forget, redis, metric
             redis.set("mts:statistics:v3", JSON.stringify(value), "EX", 5).catch(() => metrics?.inc("cache_errors"));
             return value;
           },
-          enqueue: (job) => enqueueMail(client, job, key),
-          assertMailCapacity: () => assertMailCapacity(client),
+          async assertMailCapacity() {
+            await assertMailCapacity(client);
+            mailReserved = true;
+          },
+          enqueue(job) {
+            const reserved = mailReserved;
+            mailReserved = false;
+            return enqueueMail(client, job, key, reserved);
+          },
           discardMail: (email, purposes) => client.query(`UPDATE mail_jobs SET state='expired',reason='replaced',payload=NULL
             WHERE state='queued' AND template IN ('register','recovery') AND code_hash IN (
               SELECT hash FROM participant_auth_actions WHERE email=$1 AND purpose=ANY($2::text[])

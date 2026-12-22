@@ -1,7 +1,7 @@
 import { randomInt } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { chatBlockKey, chatModerator, regions, keyFor, onAir, phaseAt, storyLeaderLimit } from "../shared.mjs";
+import { chatIntervals, chatBlockKey, chatModerator, regions, keyFor, onAir, phaseAt, storyLeaderLimit } from "../shared.mjs";
 import { answerRounds, eligibleAnswers, answerSnapshot, summarizeDraw } from "../answer-draw.mjs";
 import { chatProfanityError } from "../../story-text.mjs";
 import { profileCities } from "../profile-cities.mjs";
@@ -185,7 +185,7 @@ export async function editor(db, context) {
     await audit("document-" + kind);
     return send({ ok: true });
   }
-  if (post && ["/admin/api/message", "/admin/api/edit", "/admin/api/answer-key", "/admin/api/answer-draw", "/admin/api/settings", "/admin/api/foreign-city"].includes(path)) {
+  if (post && ["/admin/api/chat-mode", "/admin/api/message", "/admin/api/edit", "/admin/api/answer-key", "/admin/api/answer-draw", "/admin/api/settings", "/admin/api/foreign-city"].includes(path)) {
     if (db.pg) check(key, "Нужен идентификатор команды");
     const replay = await db.previous?.(sid, path, key, b);
     if (replay) return replay;
@@ -340,6 +340,16 @@ export async function editor(db, context) {
     check(row.file, "Файл не найден", 404);
     return send(row.file, row.mime);
   }
+  if (post && path === "/admin/api/chat-mode") {
+    check(b.mode === "paused" || chatIntervals.includes(b.mode), "Выберите режим чата");
+    const current = await get("SELECT rev,data FROM settings WHERE id=1" + db.forUpdate);
+    check(current.rev === b.version, "Режим уже изменился. Проверьте настройки чата", 409);
+    const latest = JSON.parse(current.data);
+    latest.chatMode = b.mode;
+    await run("UPDATE settings SET rev=rev+1,data=? WHERE id=1", JSON.stringify(latest));
+    await audit("chat-mode-" + b.mode);
+    return send({ version: current.rev + 1, mode: b.mode });
+  }
   if (post && path === "/admin/api/open-final") {
     const current = await get("SELECT rev,data FROM settings WHERE id=1" + db.forUpdate);
     const latest = JSON.parse(current.data);
@@ -367,7 +377,7 @@ export async function editor(db, context) {
         "Такой город уже есть в списке", 409);
       next = { ...latest, foreignCities: [...foreignCities, [name, country]] };
     } else {
-      next = { ...configOf(b.config), final: latest.final === true, foreignCities, cardIntakePaused: latest.cardIntakePaused === true,
+      next = { ...configOf(b.config), chatMode: latest.chatMode ?? 0, final: latest.final === true, foreignCities, cardIntakePaused: latest.cardIntakePaused === true,
         cardProcessing: cardProcessingSettings(latest.cardProcessing) };
     }
     const changed = await run("UPDATE settings SET rev=rev+1,data=? WHERE id=1 AND rev=?", JSON.stringify(next), current.rev);

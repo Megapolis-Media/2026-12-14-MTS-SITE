@@ -67,6 +67,10 @@ export function supportServer({ origin, apiKey, resolveAccount, upstreamFetch = 
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
+    if ([429, 503].includes(response.status)) {
+      await response.body?.cancel().catch(() => {});
+      requireThat(false, response.status);
+    }
     const data = response.body ? await json(response.body, 1048576, 502) : {};
     if (!response.ok) {
       if ([401, 410].includes(response.status) && data.code === "SESSION_INVALID" && path === "/sessions/resume") return null;
@@ -186,6 +190,7 @@ export function supportServer({ origin, apiKey, resolveAccount, upstreamFetch = 
       return send(ticket ? { message: data.message } : { ticket: data.ticket }, 201);
     } catch (e) {
       const status = Number.isInteger(e.status) && e.status >= 400 && e.status < 600 ? e.status : 502;
+      if (status === 429 || status === 503) res.setHeader("Retry-After", "5");
       send({ error: status === 429 ? "Слишком много запросов. Повторите позже." :
         status >= 500 ? "Поддержка временно недоступна." : "Не удалось выполнить запрос поддержки." }, status);
     } finally { active--; }

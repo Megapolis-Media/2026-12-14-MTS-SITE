@@ -1,3 +1,4 @@
+import { admitChat, lastChatAt } from "./admission.mjs";
 import { accountAction, accountPaths } from "./account.mjs";
 import { profileCities, profileCityAt } from "../profile-cities.mjs";
 import { chatBlockKey, regions, queues, keyFor, phaseAt } from "../shared.mjs";
@@ -252,8 +253,9 @@ export async function participant(db, context) {
     const mapVote = member ? await get("SELECT city,region,fx FROM map_votes WHERE author=?", author) ?? null : null;
     const wins = new Set((canParticipate ? await all(`SELECT DISTINCT name FROM events WHERE author=?
       AND name IN ('starsWin','confettiWin','warmWin','globeWin','pairsWin')`, author) : []).map(row => row.name));
+    const chatSentAt = config.chat && canParticipate ? await lastChatAt(get, author) : 0;
     const serverNow = Date.now();
-    return send({ config: visible, serverNow, phase: phaseAt(config, serverNow), chat, blocked, chatBlocked, mine, stories, documents, adventReset, cardLimitReset, mapVote,
+    return send({ config: visible, chatSentAt, serverNow, phase: phaseAt(config, serverNow), chat, blocked, chatBlocked, mine, stories, documents, adventReset, cardLimitReset, mapVote,
       phoneGroups: rewardGroupsForWins(wins),
       starsWon: wins.has("starsWin"), confettiWon: wins.has("confettiWin"), warmWon: wins.has("warmWin"),
       globeWon: wins.has("globeWin"), pairsWon: wins.has("pairsWin"),
@@ -570,8 +572,12 @@ export async function participant(db, context) {
     await run("UPDATE entries SET data=?,rev=rev+1 WHERE id=?", JSON.stringify(info), old.id);
     return send({ id: old.id });
   }
+  if (postingChat) {
+    await admitChat(db, author, config.chatMode, context.metrics);
+    row.created = Date.now();
+  }
   const entry = await insert(row);
   if (generation) await run("UPDATE card_generation_jobs SET card_entry=?,result=NULL WHERE id=? AND author=?",
     entry, b.generationJob, author);
-  return send({ id: entry });
+  return send(postingChat ? { id: entry, created: row.created } : { id: entry });
 }

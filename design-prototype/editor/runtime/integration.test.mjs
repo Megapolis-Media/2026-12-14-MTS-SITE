@@ -56,7 +56,10 @@ function client(port, jar = {}) {
       const [k, v] = value.split(";")[0].split("=");
       jar[k] = v;
     }
-    assert.equal(response.statusCode, expected, path + " expected " + expected + " received " + response.statusCode);
+    assert.ok([expected].flat().includes(response.statusCode), path + " expected " + expected + " received " + response.statusCode);
+    if (response.statusCode === 429 && path === "/local/entry") {
+      assert.equal(Number(response.headers["retry-after"]), JSON.parse(Buffer.concat(chunks).toString()).retryAfterSeconds);
+    }
     if (response.headers["content-type"] === "application/pdf") return Buffer.concat(chunks);
     return JSON.parse(Buffer.concat(chunks).toString());
   }
@@ -236,7 +239,11 @@ test("SQLite → PostgreSQL, очередь, авторизация, публи�
   assert.deepEqual(await guest.send("/documents/consent.pdf"), pdf);
   await guest.send("/admin/api/documents/rules", pdf, 401);
   const messages = new Map();
+  let providerCalls = 0;
   const worker = await startWorker({ ...deps, key, send: async (email, message, jobId, signal, trace) => {
+    if (email === "limited@mts.ru" && ++providerCalls === 1) throw Object.assign(Error("Busy"), {
+      mailFailure: "transient", provider: { http: 429, reason: "rate_limit" }, retryAfterMs: 2000,
+    });
     if (email === "smtp-rejected@mts.ru") throw Object.assign(new Error("Fixture delivery rejection"), { responseCode: 550 });
     if (email === "suppressed@mts.ru") throw Object.assign(Error("Fixture suppression"), {
       mailFailure: "rejected", provider: { http: 400, code: 204, reason: "permanent_unavailable" },
@@ -590,11 +597,23 @@ test("SQLite → PostgreSQL, очередь, авторизация, публи�
   await replayClosed;
   const chat = { kind: "chat", text: "Сообщение для проверки" };
   const id = randomUUID();
+  let chatVersion = (await admin.send("/admin/api/state")).version;
+  const setChatMode = async mode => {
+    const saved = await admin.send("/admin/api/chat-mode", { version: chatVersion, mode });
+    chatVersion = saved.version;
+  };
+  await guest.send("/admin/api/chat-mode", { version: chatVersion, mode: "paused" }, 401);
+  await admin.send("/admin/api/chat-mode", { version: chatVersion, mode: 10 }, 422);
+  await setChatMode(30);
+  await admin.send("/admin/api/chat-mode", { version: chatVersion - 1, mode: 0 }, 409);
   const post = () => a.send("/local/entry", chat, 200, id);
   const results = await Promise.all([post(), post()]);
   assert.equal(results[0].id, results[1].id);
   assert.ok(Number.isSafeInteger(results[0].id) && results[0].id > 0);
   await a.send("/local/entry", { ...chat, text: "Другой текст" }, 409, id);
+  const slow = await a.send("/local/entry", chat, 429);
+  assert.equal(slow.code, "CHAT_SLOW");
+  assert.ok(slow.retryAfterSeconds > 0 && slow.retryAfterSeconds <= 30);
   await until(() => studio.events().some(e => e.type === "update"), "editor notification");
   assert.equal((await pool.query("SELECT 1 FROM entries WHERE kind='chat'")).rowCount, 1);
   await until(() => second.events().some(e => e.type === "chat"), "chat delivery without redis");
@@ -603,14 +622,29 @@ test("SQLite → PostgreSQL, очередь, авторизация, публи�
   assert.equal(first.events().find(e => e.type === "chat").mine, true);
   assert.equal(spectator.events().some(e => e.type === "chat"), false);
   assert.doesNotMatch(JSON.stringify(second.messages), /@mts|_author|_reader|Автор/);
+  await setChatMode("paused");
+  await until(() => second.events().some(e => e.type === "chatMode" && e.mode === "paused"), "live pause");
+  assert.equal((await other.send("/local/entry", chat, 409)).code, "CHAT_PAUSED");
+  assert.equal((await post()).id, results[0].id);
+  assert.equal((await other.state()).chat.length, 1);
   const cursor = second.messages.at(-1).cursor;
   second.socket.close();
   await once(second.socket, "close");
   await admin.send("/admin/api/message", { name: "Студия", text: "Пропущенное" });
   await relay.tick();
-  const next = await subscribe(wsPort, other, { ...(await other.state()).stream, cursor });
+  // A reconnect may land on a different worker with no in-memory state.
+  const standby = await startGateway({ ...deps, origin, accounts: true, initialAdmins });
+  const alternatePort = await listen(standby.server);
+  cleanups.push(() => standby.close());
+  const next = await subscribe(alternatePort, other, { ...(await other.state()).stream, cursor });
   assert.deepEqual(next.events().filter(e => e.type === "chat").map(e => e.text), ["Пропущенное"]);
   assert.equal(next.events().find(e => e.type === "chat").name, "Модератор");
+  await setChatMode(30);
+  const simultaneous = await Promise.all(["Первая вкладка", "Вторая вкладка"].map(text =>
+    other.send("/local/entry", { ...chat, text }, [200, 429])));
+  assert.equal(simultaneous.filter(item => item.code === "CHAT_SLOW").length, 1);
+  assert.equal(simultaneous.filter(item => item.id).length, 1);
+  await setChatMode(0);
   await admin.send("/admin/api/edit", { id: results[0].id, action: "status", status: "rejected", rev: 0 });
   await until(() => next.events().some(e => e.type === "hideChat" && e.id === results[0].id), "chat deletion");
   assert.ok(!(await a.state()).chat.some(item => item.id === results[0].id));
@@ -620,10 +654,17 @@ test("SQLite → PostgreSQL, очередь, авторизация, публи�
   const invalid = await subscribe(wsPort, other, { ...(await other.state()).stream, cursor: 999999 });
   assert.equal(invalid.messages[0].type, "reset");
   const answer = { kind: "answers", text: "Тест", round: 8 };
-  await a.send("/local/entry", answer);
+  const beforeAnswer = await a.state();
+  const accepted = await a.send("/local/entry", answer);
   await a.send("/local/entry", answer, 422);
   await until(() => first.events().some(e => e.type === "mine"), "personal event");
   assert.equal(next.events().some(e => e.type === "mine"), false);
+  const own = first.events().find(e => e.answer?.id === accepted.id);
+  assert.ok(own);
+  assert.equal(updateSnapshot(beforeAnswer, [own, own]), false);
+  assert.deepEqual(beforeAnswer.mine.filter(item => item.id === accepted.id),
+    (await a.state()).mine.filter(item => item.id === accepted.id));
+  assert.doesNotMatch(JSON.stringify(own), /@mts|_author|email|first|last/);
   const story = await a.send("/local/entry", { kind: "stories", category: topics[0],
     text: "Команда помогла завершить большой проект в срок." });
   await admin.send("/admin/api/edit", { id: story.id, action: "status", status: "approved", rev: 0 });
@@ -696,7 +737,9 @@ test("SQLite → PostgreSQL, очередь, авторизация, публи�
   await until(() => first.messages.some(m => m.type === "reset"), "session revoked");
   await assert.rejects(subscribe(wsPort, a, initial), /403/);
   await deps.rate("test", 1, 20000);
-  await assert.rejects(deps.rate("test", 1, 20000), { http: 429 });
+  await assert.rejects(deps.rate("test", 1, 20000), error =>
+    error.http === 429 && error.retryAfter > 0 && error.retryAfter <= 20 &&
+    error.retryAfter === Math.ceil(error.retryAfterMs / 1000));
   assert.equal(await redis.ping(), "PONG");
   const health = diagnostics(deps, "api");
   const base = "http://127.0.0.1:" + await listen(health);
@@ -704,6 +747,10 @@ test("SQLite → PostgreSQL, очередь, авторизация, публи�
   assert.equal((await fetch(base + "/health/ready")).status, 200);
   const output = await (await fetch(base + "/metrics")).text();
   assert.match(output, /mts_write_seconds_count/);
+  for (const [name, count] of Object.entries({ chat_accepted: 2, chat_replay: 2, chat_slow: 2, chat_paused: 1 })) {
+    const line = output.split("\n").find(row => row.startsWith("mts_" + name + "_total{"));
+    assert.equal(Number(line?.split(" ").at(-1)), count, name);
+  }
   const operationTotal = (name, stage, result) => output.split("\n").find((line) => line.startsWith("mts_operation_total{") &&
     line.includes(`operation="${name}"`) && line.includes(`stage="${stage}"`) && line.includes(`result="${result}"`));
   assert.match(operationTotal("card_generate", "browser", "failed") ?? "", / 1$/);
@@ -802,4 +849,38 @@ test("SQLite → PostgreSQL, очередь, авторизация, публи�
   const problems = await admin.send(registrations + "?status=problem");
   assert.equal(problems.addresses.find(row => row.email === "never-registered@mts.ru").status, "login_failed");
   assert.equal(problems.addresses.find(row => row.email === "outside@fixture.invalid").status, "rejected");
+
+  const limited = client(port);
+  await limited.state();
+  const registration = { email: "limited@mts.ru", first: "Тест", last: "Автор", company: "МТС", city: 0, consent: true };
+  const waiting = await limited.send("/local/account-register", registration, 202);
+  await until(async () => (await pool.query("SELECT reason FROM mail_jobs WHERE id=$1", [waiting.job])).rows[0].reason === "retry",
+    "provider cooldown");
+  assert.ok(await deps.pauseMail(50) > 1000);
+  await assert.rejects(deps.rate("smtp", 100, 1000), { http: 429 });
+  await deps.rate("independent", 1, 1000);
+  const retrying = client(port);
+  await retrying.state();
+  const nextForm = { ...registration, email: "retry-after-full@mts.ru" };
+  const oldLimit = process.env.MTS_MAIL_QUEUE_LIMIT;
+  try {
+    process.env.MTS_MAIL_QUEUE_LIMIT = "1";
+    const full = await retrying.send("/local/account-register", nextForm, 503);
+    assert.equal(full.code, "MAIL_QUEUE_FULL");
+    assert.equal(full.retryAfterSeconds, 10);
+  } finally {
+    if (oldLimit == null) delete process.env.MTS_MAIL_QUEUE_LIMIT;
+    else process.env.MTS_MAIL_QUEUE_LIMIT = oldLimit;
+  }
+  await until(() => messages.has(registration.email), "mail after cooldown");
+  assert.equal(providerCalls, 2);
+  // A rejected request must not have spent the one-minute address/device quota.
+  await retrying.send("/local/account-register", nextForm, 202);
+  await until(() => messages.has(nextForm.email), "registration after queue full");
+  await deps.pauseMail(300000);
+  const duringPause = await retrying.send("/local/account-register", { ...nextForm, email: "paused@mts.ru" }, 503);
+  assert.equal(duringPause.code, "MAIL_PROVIDER_BUSY");
+  assert.ok(duringPause.retryAfterSeconds > 290 && duringPause.retryAfterSeconds <= 300);
+  assert.equal((await pool.query("SELECT 1 FROM participant_auth_actions WHERE email='paused@mts.ru'")).rowCount, 0);
+  t.diagnostic("Проверены общая пауза отправки после 429, повтор и независимость других лимитов");
 });

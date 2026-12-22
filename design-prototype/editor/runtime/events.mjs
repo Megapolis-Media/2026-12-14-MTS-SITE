@@ -3,6 +3,11 @@ import { unpack } from "./common.mjs";
 // Project only display fields. Moderation data, contacts, files and credentials stay in SQL.
 export async function publishChanges(db, { path, b, config }, result) {
   if (result.replay || result.code >= 300) return;
+  if (path === "/admin/api/chat-mode") {
+    await db.emit("public", { type: "chatMode", mode: result.content.mode });
+    await db.emit("admin", { type: "chatRevision", ...result.content });
+    return;
+  }
   let changed;
   if (path.startsWith("/admin/api/documents/")) {
     const documents = (await db.all("SELECT kind FROM site_documents")).map((row) => row.kind);
@@ -31,6 +36,10 @@ export async function publishChanges(db, { path, b, config }, result) {
       } else if (path === "/admin/api/edit") {
         await db.emit("participants", { type: "hideChat", id });
       }
+    } else if (item.kind === "answers" && path === "/local/entry") {
+      // Only the author needs the new answer. Never broadcast contact or draw fields.
+      const { kind, status, text, round, created } = item;
+      await db.emit("user:" + item.author, { type: "mine", answer: { id, kind, status, text, round, created } });
     } else {
       await db.emit("user:" + item.author, { type: "mine" });
       if (item.kind === "stories" && path === "/admin/api/edit" && !item.sample) {

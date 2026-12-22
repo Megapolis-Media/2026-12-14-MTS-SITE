@@ -3,7 +3,7 @@ import { storyLeaderLimit } from "./shared.mjs";
 // Retry a lost HTTP acknowledgement with exactly the same id and body.
 export async function command(url, data, signal, interactionId) {
   const pdf = typeof File !== "undefined" && data instanceof File;
-  const reliable = pdf || /\/(profile-city|entry|story-like|event|map-vote|account-register|account-resend|account-recover|account-invite|message|edit|settings|foreign-city|answer-key|answer-draw|user-role|user-reset-advent|user-reset-card-limit|card-generation|card-intake|card-delete|card-hide)$/.test(url);
+  const reliable = pdf || /\/(profile-city|entry|story-like|event|map-vote|account-register|account-resend|account-recover|account-invite|message|chat-mode|edit|settings|foreign-city|answer-key|answer-draw|user-role|user-reset-advent|user-reset-card-limit|card-generation|card-intake|card-delete|card-hide)$/.test(url);
   const headers = pdf ? { "Content-Type": "application/pdf", "X-Document-Name": encodeURIComponent(data.name) }
     : { "Content-Type": "application/json" };
   if (reliable) headers["Idempotency-Key"] = crypto.randomUUID();
@@ -95,8 +95,15 @@ export function watch(path, load, apply, onError) {
 
 export function updateSnapshot(snapshot, events) {
   for (const event of events) {
-    if (event.type === "mine") return true;
+    if (event.type === "mine") {
+      if (!event.answer) return true;
+      if (!snapshot.mine.some(item => item.id === event.answer.id)) {
+        snapshot.mine.unshift(event.answer);
+        snapshot.mine.sort((a, b) => b.id - a.id);
+      }
+    }
     if (event.type === "documents") snapshot.documents = event.documents;
+    if (event.type === "chatMode") snapshot.config = { ...snapshot.config, chatMode: event.mode };
     if (event.type === "config") snapshot.config = event.config;
     if (event.type === "blocked") snapshot.blocked = event.blocked;
     if (event.type === "chatBlocked") snapshot.chatBlocked = event.blocked;
@@ -104,6 +111,7 @@ export function updateSnapshot(snapshot, events) {
     if (event.type === "chat" || event.type === "hideChat") {
       snapshot.chat = snapshot.chat.filter((item) => item.id !== event.id);
       if (event.type === "chat") {
+        if (event.mine) snapshot.chatSentAt = Math.max(snapshot.chatSentAt || 0, event.created);
         snapshot.chat.push({ ...event, status: "approved" });
         snapshot.chat.sort((a, b) => a.id - b.id);
         snapshot.chat = snapshot.chat.slice(-100);

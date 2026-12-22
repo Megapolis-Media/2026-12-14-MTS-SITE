@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
+import { postgresStore } from "./runtime/postgres.mjs";
+import { admission, admitChat } from "./runtime/admission.mjs";
 import { editorServer } from "./server.mjs";
 import { answerSnapshot, eligibleAnswers } from "./answer-draw.mjs";
 import { regions, defaults, videoLayoutStart, phaseAt, topTracks, csv, queues, maxDocumentBytes } from "./shared.mjs";
@@ -15,6 +17,86 @@ import { foldUserSearch, listUsers } from "./runtime/user-search.mjs";
 import { moscowDay } from "./daily-report.mjs";
 import { chatProfanityError, storyProfanityError } from "../story-text.mjs";
 import { warmOrder } from "./warm-rules.mjs";
+
+test("Интервал отсчитывается от принятого сообщения до точной границы, отказ не расходует общий лимит", async t => {
+  const started = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now: started });
+  let reservations = 0;
+  const db = { get: async () => ({ data: JSON.stringify({ created: started }) }), rate: () => reservations++ };
+  for (const seconds of [1, 5, 20, 30]) {
+    t.mock.timers.setTime(started + seconds * 1000 - 1);
+    await assert.rejects(admitChat(db, "author", seconds), { http: 429, retryAfter: 1 });
+    t.mock.timers.tick(1);
+    await admitChat(db, "author", seconds);
+  }
+  assert.equal(reservations, 4);
+});
+
+test("Вход ждёт свободное место до транзакции, превышение очереди возвращает срок повтора", async () => {
+  const reserve = admission(null, 4);
+  const req = { url: "/local/account-login" };
+  const holders = Array.from({ length: 4 }, () => reserve(req));
+  const pending = Array.from({ length: 120 }, () => reserve(req));
+  assert.ok(pending.every(p => p instanceof Promise));
+  assert.throws(() => reserve(req), { http: 503, retryAfter: 3 });
+  holders.forEach(release => release());
+  for (const p of pending) (await p)();
+  reserve(req)();
+});
+
+test("Зависший вход не блокирует следующий запрос после истечения пяти секунд", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  assert.throws(() => admission(null, 9), /MTS_PASSWORD_CONCURRENCY/);
+  const reserve = admission(null, 1);
+  const req = { url: "/local/account-login" };
+  const release = reserve(req);
+  const expired = assert.rejects(reserve(req), { http: 503, publicCode: "ADMISSION_BUSY" });
+  t.mock.timers.tick(5000);
+  await expired;
+  const cancelled = assert.rejects(reserve({ ...req, destroyed: true }), { http: 503 });
+  const next = reserve(req);
+  release();
+  await cancelled;
+  (await next)();
+  reserve(req)();
+});
+
+test("Занятый пул PostgreSQL возвращает временный отказ до записи", async () => {
+  const calls = [];
+  const store = postgresStore({
+    pool: { connect: async () => { throw Error("connection timeout"); } },
+    metrics: { inc: name => calls.push(name), observe: name => calls.push(name) },
+  });
+  await assert.rejects(store.transaction(false, () => assert.fail("transaction started")),
+    { http: 503, publicCode: "DATABASE_BUSY", retryAfter: 3 });
+  assert.deepEqual(calls, ["pool_acquire_failed", "pool_wait_seconds"]);
+});
+
+test("Заявка не начинает транзакцию после истечения 300 мс ожидания", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const reserve = admission();
+  const req = { url: "/local/entry", headers: { "content-length": "128" } };
+  const holders = Array.from({ length: 96 }, () => reserve(req));
+  const timeout = assert.rejects(reserve(req), { http: 503, publicCode: "ADMISSION_BUSY" });
+  t.mock.timers.tick(300);
+  await timeout;
+  holders.forEach(release => release());
+  reserve(req)();
+});
+
+test("Перегрузка чата не занимает места для паролей, игр и модерации", async () => {
+  const rejected = [];
+  const metrics = { inc: key => rejected.push(key) };
+  const reserve = admission(metrics);
+  const releases = Array.from({ length: 12 }, () => reserve({}, "chat"));
+  assert.throws(() => reserve({}, "chat"), { http: 503, publicCode: "ADMISSION_BUSY", retryAfter: 3 });
+  for (const url of ["/local/account-login", "/local/event", "/admin/api/chat-mode"]) reserve({ url })();
+  releases.forEach(release => release());
+  reserve({}, "chat")();
+  await assert.rejects(admitChat({ rate: async () => { throw Object.assign(Error(), { http: 429 }); } },
+    "author", 0, metrics), { http: 429, publicCode: "CHAT_BUSY", retryAfter: 1 });
+  assert.deepEqual(rejected, ["rejected_chat", "chat_busy"]);
+});
 
 const staffEmail = "editor@mts.ru";
 const initialAdmins = new Set([staffEmail]);
@@ -784,16 +866,27 @@ test("Сервер кабинета и восемь типов заявок", as
   await create("chat", {}, 403);
   await endpoint("edit", { id: entry("air").id, action: "block", blocked: false, rev: 1 });
   await create("chat", {});
-  await endpoint("settings", { version: 0, config: { ...defaults, chat: false } });
+  let version = 0;
+  for (const mode of [1, 5, 20, 30]) {
+    await endpoint("chat-mode", { version: version++, mode });
+    assert.equal((await getSite()).config.chatMode, mode);
+    const limited = await create("chat", {}, 429);
+    assert.equal(limited.code, "CHAT_SLOW");
+    assert.ok(limited.retryAfterSeconds > 0 && limited.retryAfterSeconds <= mode);
+  }
+  await endpoint("chat-mode", { version: version++, mode: "paused" });
+  assert.equal((await create("chat", {}, 409)).code, "CHAT_PAUSED");
+  await endpoint("settings", { version: version++, config: { ...defaults, chat: false } });
   await create("chat", {}, 422);
   await endpoint("settings", { version: 0, config: defaults }, 409);
-  await endpoint("settings", { version: 1, config: { ...defaults, stream: "http://example.org" } }, 422);
+  await endpoint("settings", { version, config: { ...defaults, stream: "http://example.org" } }, 422);
   await call("/local/account-logout", "second", {});
   await endpoint("state", undefined, 401, "second");
   assert.deepEqual(await getSession(), { login: staffEmail });
   await new Promise((resolve) => server.close(resolve));
   await boot();
   assert.equal((await state()).config.chat, false);
+  assert.equal((await state()).config.chatMode, "paused");
   assert.equal((await state()).rows.filter((x) => !x.sample).length, 11);
   await call("/local/account-logout", "admin", {});
   await endpoint("state", undefined, 401);

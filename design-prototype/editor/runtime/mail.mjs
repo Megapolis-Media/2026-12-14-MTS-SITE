@@ -10,7 +10,7 @@ const limit = (name, fallback, max) => {
   if (!Number.isSafeInteger(value) || value < 1 || value > max) throw Error("Проверьте " + name);
   return value;
 };
-const concurrency = () => limit("MTS_MAIL_CONCURRENCY", 8, 64);
+const concurrency = () => limit("MTS_MAIL_CONCURRENCY", 16, 64);
 const queueLimit = () => limit("MTS_MAIL_QUEUE_LIMIT", 2000, 100000);
 const httpError = (http, message) => Object.assign(Error(message), { http });
 const diagnosticsLifetime = 7 * 86400000;
@@ -47,16 +47,16 @@ export async function assertMailCapacity(client) {
   await client.query("SELECT pg_advisory_xact_lock(hashtext('mts:mail:admission'))");
   const depth = await client.query("SELECT count(*) n FROM mail_jobs WHERE state IN ('queued','sending')");
   if (Number(depth.rows[0].n) >= queueLimit()) throw Object.assign(
-    httpError(503, "Очередь писем заполнена. Попробуйте позже"), { publicCode: "MAIL_QUEUE_FULL" });
+    httpError(503, "Очередь писем заполнена. Попробуйте позже"), { publicCode: "MAIL_QUEUE_FULL", retryAfter: 10 });
 }
 
 // Called in the same transaction that issues the links or commits the new password.
-export async function enqueueMail(client, { visitor, proof, email, message, expires, requestId }, key) {
+export async function enqueueMail(client, { visitor, proof, email, message, expires, requestId }, key, reserved = false) {
   const created = Date.now();
   if (expires <= created) throw httpError(409, "Запросите новое письмо");
   const job = { id: randomUUID(), visitor, code_hash: proof, expires, template: message.template };
   const payload = encrypt(key, job, email, message);
-  await assertMailCapacity(client);
+  if (!reserved) await assertMailCapacity(client);
   await client.query(`INSERT INTO mail_jobs (id,visitor,code_hash,payload,state,created,expires,due,template,request_id)
     VALUES ($1,$2,$3,$4,'queued',$5,$6,$5,$7,$8)`, [job.id, visitor, proof, payload, created, expires, job.template, requestId]);
   return job.id;
@@ -161,11 +161,16 @@ export async function maintain(pool, metrics, now) {
   }
 }
 
-export async function startWorker({ pool, key, send, rate, metrics }) {
+export async function startWorker({ pool, key, send, rate, pauseMail, metrics }) {
   secret(key);
-  const slots = concurrency(), perSecond = limit("MTS_MAIL_PER_SECOND", 10, 1000);
+  const slots = concurrency(), perSecond = limit("MTS_MAIL_PER_SECOND", 40, 1000);
   const active = new Set();
   let stopped = false, running, cleanupAt = 0, resumeAt = 0;
+
+  function pause(ms) {
+    resumeAt = Math.max(resumeAt, Date.now() + ms);
+    metrics.set("mail_resume_timestamp_seconds", resumeAt / 1000);
+  }
 
   async function deliver(job) {
     const expires = Number(job.expires);
@@ -224,8 +229,9 @@ export async function startWorker({ pool, key, send, rate, metrics }) {
       await rate("smtp", perSecond, 1000);
     } catch (error) {
       if (error.http !== 429) metrics.inc("mail_rate_errors");
-      resumeAt = Date.now() + 1000;
-      return finish("queued", "throttled", 1000);
+      const delay = error.retryAfterMs ?? 1000;
+      pause(delay);
+      return finish("queued", "throttled", delay);
     }
     const remaining = expires - Date.now();
     if (remaining <= 0) return finish("expired", "timeout");
@@ -242,7 +248,14 @@ export async function startWorker({ pool, key, send, rate, metrics }) {
       trace("submission", reason, Math.round(performance.now() - submissionStart), {
         providerReason: receipt.reason, providerHttp: receipt.http, providerCode: receipt.code, smtpCode,
       });
-      const delay = 1000 * 4 ** (job.attempts - 1) + Math.floor(Math.random() * 500);
+      const delay = Math.max(error.retryAfterMs || 0, 1000 * 4 ** (job.attempts - 1)) + Math.floor(Math.random() * 500);
+      if (receipt.http === 429 || smtpCode === 421 || receipt.reason === "provider_quota") {
+        if (receipt.reason === "provider_quota") metrics.inc("mail_provider_quota");
+        metrics.inc("mail_provider_throttled");
+        pause(delay);
+        try { await pauseMail(delay); }
+        catch { metrics.inc("mail_rate_errors"); }
+      }
       if (reason === "transient" && job.attempts < 4 && Date.now() + delay < expires) {
         return finish("queued", "retry", delay, receipt);
       }
@@ -261,10 +274,12 @@ export async function startWorker({ pool, key, send, rate, metrics }) {
       cleanupAt = now + 5000;
     }
     if (stopped || active.size >= slots || resumeAt > now) return;
+    // Spread the per-second quota across ticks. Redis still enforces the shared ceiling.
+    const batch = Math.min(slots - active.size, Math.ceil(perSecond / 10));
     // The single claim statement commits before any external call.
     const { rows } = await pool.query(`UPDATE mail_jobs SET state='sending', attempts=attempts+1, due=$1::bigint+60000
       WHERE id IN (SELECT id FROM mail_jobs WHERE state='queued' AND due<=$1 AND expires>$1
-        ORDER BY due,created LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING *`, [now, slots - active.size]);
+        ORDER BY due,created LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING *`, [now, batch]);
     for (const job of rows) {
       const task = deliver(job).catch(() => {
         metrics.inc("mail_worker_errors");

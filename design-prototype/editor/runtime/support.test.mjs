@@ -83,10 +83,20 @@ function fixture(t, respond) {
     assert.ok(!text.includes("visitorToken"));
     assert.match(responseHeaders["cache-control"] ?? "", /no-store/);
     const cookies = [responseHeaders["set-cookie"] ?? []].flat();
-    return { status: res.statusCode, json: text ? JSON.parse(text) : null, cookies };
+    return { status: res.statusCode, json: text ? JSON.parse(text) : null, cookies, retry: responseHeaders["retry-after"] };
   }
   return { request, calls, apiKey };
 }
+
+test("Поддержка указывает срок повтора при перегрузке", async t => {
+  let code;
+  const { request } = fixture(t, () => new Response("busy", { status: code }));
+  for (code of [429, 503]) {
+    const res = await request("/tickets", { cookie: cookieName + "=" + session(guest).visitorToken });
+    assert.equal(res.status, code);
+    assert.equal(res.retry, "5");
+  }
+});
 
 test("Подписывается только корректный challenge на настроенном origin", async (t) => {
   const { request, calls, apiKey } = fixture(t);

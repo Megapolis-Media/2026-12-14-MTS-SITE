@@ -46,6 +46,7 @@ const bundle = (supportModule = "", cardPhotoModule = "", confettiModule = "", m
   entryPoints: ["prototype.jsx"],
   bundle: true,
   format: "iife",
+  charset: "utf8",
   jsx: "automatic",
   minify: true,
   write: false,

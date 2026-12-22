@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { defaults, videoLayoutStart } from "./shared.mjs";
+import { busyMessage, defaults, videoLayoutStart } from "./shared.mjs";
 import { command, watch, updateSnapshot } from "./stream";
 import { requestError, startInteraction } from "../telemetry";
 const mode = document.querySelector('meta[name="radio-local"]')?.content;
@@ -14,9 +14,10 @@ async function local(path, data, signal, interactionId) {
   catch { throw Error("Нет связи с сайтом. Проверьте соединение и попробуйте ещё раз."); }
   const res = await r.json().catch(() => null);
   if (!r.ok) {
-    const message = res?.error || (r.status === 413 ? "Файл слишком большой" : "Сервис недоступен. Попробуйте позже.");
+    const message = res?.error || ([429, 503].includes(r.status) ? busyMessage
+      : r.status === 413 ? "Файл слишком большой" : "Сервис недоступен. Попробуйте позже.");
     const error = data?.media || path === "map-vote" || r.status >= 500 ? requestError(message, r) : Error(message);
-    throw Object.assign(error, { code: res?.code, retryAfterSeconds: res?.retryAfterSeconds });
+    throw Object.assign(error, { code: res?.code, retryAfterSeconds: res?.retryAfterSeconds ?? (Number(r.headers.get("Retry-After")) || undefined) });
   }
   if (!res) throw Error("Сайт вернул неполный ответ. Попробуйте позже.");
   return res;
@@ -95,7 +96,7 @@ export function usePortal(user, mode, patch, setMapData, notify, syncMember, res
       resetAdvent(user.email);
     }
     resetAt.current = { email: user.email, value: data.adventReset };
-    const next = JSON.stringify([data.mine, data.stories, data.chat, data.blocked, data.chatBlocked, user.email, data.adventReset, data.cardLimitReset, data.mapVote, data.starsWon, data.pairsWon, data.confettiWon, data.warmWon, data.globeWon, data.phoneGroups]);
+    const next = JSON.stringify([data.mine, data.stories, data.chatSentAt, data.chat, data.blocked, data.chatBlocked, user.email, data.adventReset, data.cardLimitReset, data.mapVote, data.starsWon, data.pairsWon, data.confettiWon, data.warmWon, data.globeWon, data.phoneGroups]);
     if (saved.current === next) return;
     saved.current = next;
     const filter = (k) =>
@@ -133,6 +134,7 @@ export function usePortal(user, mode, patch, setMapData, notify, syncMember, res
         !data.cardLimitReset || (card.generationCreated ?? card.created) > data.cardLimitReset).length),
       blocked: data.blocked,
       chatBlocked: data.chatBlocked,
+      chatSentAt: data.chatSentAt || 0,
       publishedStories: data.stories,
       phoneGroups: data.phoneGroups || {},
       starsWon: Boolean(data.starsWon),
@@ -221,7 +223,8 @@ export function usePortal(user, mode, patch, setMapData, notify, syncMember, res
     const measurement = startInteraction("entry_" + kind, interactionId);
     try {
       const result = await local("entry", request, undefined, measurement.id);
-      await refresh().catch(() => notify("Заявка сохранена. Ожидаем обновления списка"));
+      // Chat and private answers arrive in the stream. Reloading would reconnect the socket.
+      if (kind !== "chat" && kind !== "answers") await refresh().catch(() => notify("Заявка сохранена. Ожидаем обновления списка"));
       measurement.finish();
       return result;
     } catch (e) {
@@ -248,7 +251,7 @@ export function usePortal(user, mode, patch, setMapData, notify, syncMember, res
     }
   }
   const gameEvent = (name, data = {}) => local("event", { name, ...data, email: user.email });
-  return { config, videoFirst, cities, documents, memberReady, submit, likeStory, voteMap, refresh, gameEvent };
+  return { config, clockOffset, videoFirst, cities, documents, memberReady, submit, likeStory, voteMap, refresh, gameEvent };
 }
 export function RequestForm({ air, portal, Btn, Line, Owner, home }) {
   const [sent, done] = useState(false),

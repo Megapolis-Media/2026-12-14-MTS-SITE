@@ -74,6 +74,9 @@ async function queueAccountMail(db, context, { visitor, email, operation, proof,
 
 async function throttleMail(db, email, device) {
   await db.rate("account-mail", db.pg ? 3000 : 100, 60000);
+  // Don't charge the address or device for a full queue. The reservation
+  // is protected by a transaction-scoped lock until enqueue or rollback.
+  await db.assertMailCapacity?.();
   const wait = await db.mailRate(digest(email), device);
   if (wait) accountError(429, "AUTH_MAIL_RATE_LIMITED", "Новое письмо пока нельзя запросить.", wait);
 }
@@ -187,7 +190,6 @@ export async function accountAction(db, context, identity) {
     if (recover) {
       await throttleMail(db, email, visitorHash);
       if (!account || !mayUse(email)) {
-        await db.assertMailCapacity?.();
         trace("validated", "no_message");
         return mailAccepted();
       }

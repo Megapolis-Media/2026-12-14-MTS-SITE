@@ -209,6 +209,61 @@ for (const width of [390, 1440]) {
   });
 }
 
+test("Чат сохраняет текст при перегрузке и меняет режим без перезагрузки", async t => {
+  const { origin } = await fixture(t, true);
+  const browser = await chromium.launch({
+    ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : { channel: "chrome" }),
+    args: ["--mute-audio", "--disable-background-networking"],
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
+  page.setDefaultTimeout(8000);
+  let stream, requests = 0, cursor = 0;
+  const push = event => stream.send(JSON.stringify({ type: "batch", cursor: ++cursor, events: [event] }));
+  await page.routeWebSocket("**/local/ws?*", socket => { stream = socket; });
+  await page.route("**/*", route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname === "/local/state") return route.fulfill({ json: {
+      config: defaults, phase: 8, member: { email: "fixture@mts.ru", first: "Мария", last: "Орлова", city: 0, verified: true },
+      mine: [], chat: [], stories: [], documents: [], stream: { cursor: 0, binding: "test" },
+    } });
+    if (url.pathname === "/local/entry") {
+      requests++;
+      return requests === 1
+        ? route.fulfill({ status: 429, json: { code: "CHAT_BUSY", error: "Много запросов", retryAfterSeconds: 1 } })
+        : route.fulfill({ json: { id: 1, created: Date.now() } });
+    }
+    return url.pathname.startsWith("/local/") ? route.fulfill({ json: {} }) : route.continue();
+  });
+  await page.goto(origin);
+  await page.locator(".intro").waitFor({ state: "detached" });
+  const input = page.locator(".chatForm input").first();
+  const button = page.locator(".chatForm button").first();
+  await input.fill("Привет");
+  await button.click();
+  await page.getByText(/Много запросов/).first().waitFor();
+  assert.equal(await input.inputValue(), "Привет");
+  assert.ok(await button.isDisabled());
+  await page.locator(".chatHint").first().waitFor({ state: "hidden" });
+  push({ type: "chatMode", mode: 20 });
+  await page.getByText(/Медленный режим/).first().waitFor();
+  await button.click();
+  await page.getByText(/Можно отправить через/).first().waitFor();
+  assert.equal(await input.inputValue(), "");
+  await input.fill("Ещё сообщение");
+  assert.ok(await button.isDisabled());
+  push({ type: "chatMode", mode: "paused" });
+  await page.locator(".pauseNote").first().waitFor();
+  push({ type: "chat", id: 2, name: "Модератор", text: "Скоро продолжим", host: true, created: Date.now() });
+  await page.getByText("Скоро продолжим").first().waitFor();
+  push({ type: "chatMode", mode: 0 });
+  await input.waitFor();
+  assert.equal(await input.inputValue(), "Ещё сообщение");
+  assert.ok(await button.isEnabled());
+  assert.equal(requests, 2);
+});
+
 async function fixture(t, login) {
   const deliver = publicDelivery(login);
   const transfers = [];
