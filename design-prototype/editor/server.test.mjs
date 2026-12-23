@@ -891,6 +891,11 @@ test("Сервер кабинета и восемь типов заявок", as
   assert.equal((await state()).config.chat, false);
   assert.equal((await state()).config.chatMode, "paused");
   assert.equal((await state()).rows.filter((x) => !x.sample).length, 11);
+  await endpoint("settings", { version: (await state()).version, config: { ...defaults, preview: false, start: "2000-01-01", date: "2000-01-08", chat: false } });
+  const storyVotes = (await getSite("other")).stories;
+  await like("other", storyId, true, 409);
+  await like("other", storyId, false, 409);
+  assert.deepEqual((await getSite("other")).stories, storyVotes);
   await call("/local/account-logout", "admin", {});
   await endpoint("state", undefined, 401);
 });

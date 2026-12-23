@@ -306,6 +306,7 @@ export async function participant(db, context) {
     return send({ vote: { city: b.city, region, fx: b.fx } });
   }
   if (path === "/local/story-like") {
+    check(config.preview || phaseAt(config) < 13, "Голосование завершено", 409);
     check(Number.isSafeInteger(b.story) && typeof b.liked === "boolean");
     await db.lock("story/" + b.story);
     await rate("story-likes/" + storyReader, 120, 60000);
