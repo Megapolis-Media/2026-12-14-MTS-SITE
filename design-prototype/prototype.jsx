@@ -2460,10 +2460,16 @@ function Stories() {
   }
   function openWinners(value) {
     setShowWinners(value);
+    if (!value) filterBy("");
     document.querySelector("dialog")?.scrollTo({ top: 0 });
   }
+  const storyNavigation = <div className="duo" role="group" aria-label="Итоги конкурса">
+    <Btn soft={!showWinners} aria-pressed={showWinners} onClick={() => openWinners(true)}>Победители конкурса</Btn>
+    <Btn soft={showWinners} aria-pressed={!showWinners} onClick={() => openWinners(false)}>Все истории</Btn>
+  </div>;
   if (after && showWinners) return (
     <div className="stack storyWinners">
+      {storyNavigation}
       <h3>Победители конкурса</h3>
       <p>Шесть самых популярных историй в каждой категории</p>
       {topics.map((topic) => {
@@ -2473,10 +2479,9 @@ function Stories() {
           {winners.length ? winners.map((story, index) => renderStory(story, index + 1)) : <p className="muted">В этой категории пока нет историй с лайками</p>}
         </section>;
       })}
-      <Btn soft onClick={() => openWinners(false)}>Все истории</Btn>
     </div>
   );
-  if (ok)
+  if (ok && !after)
     return (
       <Success
         title="Твой момент стал частью нашего года!"
@@ -2492,7 +2497,7 @@ function Stories() {
     <div className="stack">
       {after ? <>
         <p><b>Голосование завершено!</b><br />Поздравляем победителей конкурса</p>
-        <Btn onClick={() => openWinners(true)}>Победители конкурса</Btn>
+        {storyNavigation}
       </> : <p><b>Больше лайков — ближе к призам!</b><br />Авторы 6 самых популярных историй в каждой из 5 категорий получат подарки</p>}
       {canSubmit && (s.stories.length < 3 || editing >= 0) ? (
         <form className="stack storyForm" onSubmit={submit}>

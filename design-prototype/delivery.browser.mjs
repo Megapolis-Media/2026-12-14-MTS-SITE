@@ -900,9 +900,16 @@ test("Итоги конкурса историй показывают имена
   await page.locator('.board button[aria-label^="Окошко 4."]').click();
   const openWinners = page.getByRole("button", { name: "Победители конкурса", exact: true });
   await openWinners.waitFor();
+  const allStories = page.getByRole("button", { name: "Все истории", exact: true });
+  assert.equal(await allStories.getAttribute("aria-pressed"), "true");
+  await page.getByRole("button", { name: "Другое", exact: true }).click();
+  assert.equal(await page.locator(".storyLikeCount").count(), 7);
+  await allStories.click();
   assert.equal(await page.locator(".storyLikeCount").count(), 35);
   assert.equal(await page.locator("button.like").count(), 0);
   await openWinners.click();
+  assert.equal(await openWinners.getAttribute("aria-pressed"), "true");
+  assert.equal(await allStories.isVisible(), true);
   const winners = page.locator(".storyWinners .storyCard");
   assert.equal(await winners.count(), 30);
   assert.match(await winners.first().innerText(), /Автор 1-7 · Москва/);
