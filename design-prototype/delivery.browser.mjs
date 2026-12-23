@@ -77,6 +77,54 @@ test("Ссылка из письма открывает форму нового 
   assert.deepEqual(mutations, [{ token, password: "012345" }]);
 });
 
+test("Регистрация доступна после запроса восстановления и его ограничения", async (t) => {
+  const { origin } = await fixture(t, true);
+  const browser = await chromium.launch({
+    ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : { channel: "chrome" }),
+    args: ["--disable-background-networking"],
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
+  page.setDefaultTimeout(7500);
+  const email = "first-time@mts.ru";
+  let recoveryRequests = 0;
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname === "/local/account-recover") {
+      assert.deepEqual(route.request().postDataJSON(), { email });
+      if (++recoveryRequests === 1) return route.fulfill({ status: 429,
+        json: { code: "AUTH_MAIL_RATE_LIMITED", error: "Новое письмо пока нельзя запросить.", retryAfterSeconds: 60 } });
+      return route.fulfill({ status: 202, json: { status: "accepted", retryAfterSeconds: 60 } });
+    }
+    if (url.pathname === "/local/state") return route.fulfill({ json: { config: defaults, phase: 0,
+      member: null, chat: [], mine: [], stories: [], documents: [], stream: { cursor: 0, binding: "test" } } });
+    return url.pathname.startsWith("/local/") ? route.abort() : route.continue();
+  });
+  await page.goto(origin);
+  const form = page.locator(".accountForm");
+  const recover = form.getByRole("button", { name: "Не помню пароль", exact: true });
+  const register = form.getByRole("button", { name: "Зарегистрироваться", exact: true });
+  const submitRecovery = form.getByRole("button", { name: "Отправить письмо", exact: true });
+  const signupEmail = form.locator(".accountFields input[type=email]");
+  await form.locator("input[type=email]").fill(email);
+  await recover.click();
+  assert.equal(await register.isVisible(), true);
+  await submitRecovery.click();
+  await form.getByText("Новое письмо пока нельзя запросить.", { exact: true }).waitFor();
+  await register.click();
+  assert.equal(await signupEmail.inputValue(), email);
+  await form.getByRole("button", { name: "Ко входу", exact: true }).click();
+  await recover.click();
+  await submitRecovery.click();
+  await form.getByRole("heading", { name: "Запрос на восстановление", exact: true }).waitFor();
+  await form.getByText("Если аккаунт уже создан, мы отправим письмо для восстановления. Если ты впервые на сайте, зарегистрируйся.",
+    { exact: true }).waitFor();
+  await register.click();
+  assert.equal(await signupEmail.inputValue(), email);
+  assert.equal(recoveryRequests, 2);
+});
+
 test("Ссылка из письма администратора открывает анкету с подтверждённым адресом", async (t) => {
   const { origin } = await fixture(t, true);
   const browser = await chromium.launch({

@@ -72,12 +72,12 @@ async function queueAccountMail(db, context, { visitor, email, operation, proof,
   return jobId;
 }
 
-async function throttleMail(db, email, device) {
-  await db.rate("account-mail", db.pg ? 3000 : 100, 60000);
+async function throttleMail(db, email, device, purpose) {
+  await db.rate("account-mail/" + purpose, db.pg ? 3000 : 100, 60000);
   // Don't charge the address or device for a full queue. The reservation
   // is protected by a transaction-scoped lock until enqueue or rollback.
   await db.assertMailCapacity?.();
-  const wait = await db.mailRate(digest(email), device);
+  const wait = await db.mailRate(purpose + "/" + digest(email), purpose + "/" + device);
   if (wait) accountError(429, "AUTH_MAIL_RATE_LIMITED", "Новое письмо пока нельзя запросить.", wait);
 }
 
@@ -97,7 +97,7 @@ export async function inviteParticipant(db, context, admin) {
   if (pending && JSON.parse(pending.data).invitation !== true)
     accountError(409, "AUTH_REGISTRATION_PENDING", "У участника уже есть действующая ссылка подтверждения");
   const visitor = digest("registration-invite/" + admin.member.email + "/" + email);
-  await throttleMail(db, email, visitor);
+  await throttleMail(db, email, visitor, "register");
   await revokeActions(db, email, ["register"]);
   const expires = Date.now() + hour;
   const link = await issue(db, email, "register", expires, JSON.stringify({ invitation: true }));
@@ -188,7 +188,7 @@ export async function accountAction(db, context, identity) {
     await lockAccount(db, email);
     const account = await findAccount(email);
     if (recover) {
-      await throttleMail(db, email, visitorHash);
+      await throttleMail(db, email, visitorHash, "recover");
       if (!account || !mayUse(email)) {
         trace("validated", "no_message");
         return mailAccepted();
@@ -219,7 +219,7 @@ export async function accountAction(db, context, identity) {
       data = (await get("SELECT data FROM participant_auth_actions WHERE email=? AND purpose='register'", email))?.data;
       if (data && JSON.parse(data).invitation === true) return mailAccepted();
     }
-    await throttleMail(db, email, visitorHash);
+    await throttleMail(db, email, visitorHash, "register");
     if (path === "/local/account-resend") {
       if (!data) return mailAccepted();
     } else {
