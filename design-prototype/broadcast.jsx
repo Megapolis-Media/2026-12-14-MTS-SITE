@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useLayoutEffect } from "react";
+import { flushSync } from "react-dom";
 import { RefreshCw, LoaderCircle } from "lucide-react";
 import { radioStream } from "./media-config.mjs";
 import { startInteraction } from "./telemetry";
@@ -80,7 +81,8 @@ export function useRadioStream() {
     player.onended = player.onerror = fail;
     player.onpause = whenCurrent(stop);
     applyLevel(player, level);
-    buffer();
+    // Remove the video frame before the radio starts playing.
+    flushSync(buffer);
     player.src = url;
     player.play().catch(fail);
   }

@@ -234,7 +234,6 @@ function App() {
     [intro, start] = state(!adminPreview),
     [phase, mode] = state(0),
     [big, grow] = state(false),
-    [videoClaimed, claimVideo] = state(false),
     [notice, note] = state(""),
     [offline, down] = state(false),
     [playing, listen] = state(""),
@@ -285,14 +284,9 @@ function App() {
   const portal = usePortal(s.user, mode, patch, setMapData, notify, (member) => identify(member || sample), resetAdvent);
   const videoAvailable = portal.config.visibility !== "off" && (portal.config.visibility !== "live" || (phase >= 8 && phase <= 12));
   const videoPriority = portal.videoFirst && videoAvailable;
-  const radioLocked = portal.videoFirst && (videoPriority || videoClaimed);
   useLayoutEffect(() => {
-    if (!portal.videoFirst) { claimVideo(false); return; }
-    if (videoPriority) {
-      radio.stop();
-      claimVideo(true);
-    }
-  }, [portal.videoFirst, videoPriority]);
+    if (videoPriority) radio.stop();
+  }, [videoPriority]);
   function stop() {
     radio.stop();
     stopSound();
@@ -589,7 +583,6 @@ function App() {
     offline,
     down,
     radio,
-    radioLocked,
     playing,
     listen,
     stop,
@@ -962,7 +955,6 @@ function Broadcast() {
 function RadioBar({ compact = false }) {
   const {
     radio,
-    radioLocked,
     offline,
     down,
     stop,
@@ -972,7 +964,6 @@ function RadioBar({ compact = false }) {
   const loading = status === "loading",
     error = status === "error";
   function toggle() {
-    if (radioLocked) return;
     stop();
     if (active) return;
     if (offline) down(false);
@@ -992,7 +983,7 @@ function RadioBar({ compact = false }) {
                 : "Слушать эфир"
         }
         onClick={toggle}
-        disabled={radioLocked || (!config.stream && !active)}
+        disabled={!config.stream && !active}
       >
         {loading ? (
           <LoaderCircle className="radioLoading" />
@@ -1008,9 +999,7 @@ function RadioBar({ compact = false }) {
         <small>{compact ? "Радио МТС" : "Радио"}</small>
         <strong>{keepPrepositions(config.title)}</strong>
         <span role="status">
-          {radioLocked
-            ? "Радио выключено во время видеотрансляции"
-            : offline
+          {offline
             ? "Нет соединения"
             : error
               ? "Нет связи. Повторить"
@@ -1024,7 +1013,7 @@ function RadioBar({ compact = false }) {
         </span>
       </div>
       <div className="volume">
-        <button aria-label={level ? "Отключить звук" : "Включить звук"} onClick={mute} disabled={radioLocked}>
+        <button aria-label={level ? "Отключить звук" : "Включить звук"} onClick={mute}>
           {level ? <Volume2 /> : <VolumeX />}
         </button>
         <input
@@ -1032,7 +1021,6 @@ function RadioBar({ compact = false }) {
           min="0"
           max="100"
           aria-label="Громкость"
-          disabled={radioLocked}
           style={{ "--volume-level": level / 100 }}
           value={level}
           onChange={(e) => volume(+e.target.value)}
@@ -1047,7 +1035,7 @@ function Chat({ large = false }) {
     [up, scrolled] = state(false),
     list = ref(),
     lastSeen = ref(),
-    locked = phase !== 0 && phase <= 7;
+    locked = phase !== 0 && phase <= 7 && !portal.videoFirst;
   const input = s.chatDraft,
     profanity = chatProfanityError(input),
     type = (chatDraft) => patch({ chatDraft }),

@@ -11,7 +11,7 @@ import { postgresStore } from "./runtime/postgres.mjs";
 import { admission, admitChat } from "./runtime/admission.mjs";
 import { editorServer } from "./server.mjs";
 import { answerSnapshot, eligibleAnswers } from "./answer-draw.mjs";
-import { regions, defaults, videoLayoutStart, phaseAt, topTracks, csv, queues, maxDocumentBytes } from "./shared.mjs";
+import { regions, defaults, videoLayoutStart, chatAccepting, phaseAt, topTracks, csv, queues, maxDocumentBytes } from "./shared.mjs";
 import { profileCities } from "./profile-cities.mjs";
 import { foldUserSearch, listUsers } from "./runtime/user-search.mjs";
 import { moscowDay } from "./daily-report.mjs";
@@ -705,6 +705,9 @@ test("Крупный видеоплеер появляется в 06:00 МСК, 
   assert.equal(start, Date.parse("2026-12-23T06:00:00+03:00"));
   assert.equal(phaseAt(config, start), 7);
   assert.equal(videoLayoutStart({ ...config, preview: true }), Infinity);
+  assert.equal(chatAccepting(config, start - 1), false);
+  assert.equal(chatAccepting(config, start), true);
+  assert.equal(chatAccepting(config, Date.parse("2026-12-23T12:00:00+03:00")), false);
 });
 test("Сервер кабинета и восемь типов заявок", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "radio-test-"));

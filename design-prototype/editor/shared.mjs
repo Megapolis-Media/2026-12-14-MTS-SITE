@@ -116,6 +116,9 @@ export function csv(rows) {
 export function videoLayoutStart(config) {
   return config.preview ? Infinity : Date.parse(config.date + "T06:00:00+03:00");
 }
+export function chatAccepting(config, now = Date.now()) {
+  return config.preview || (now >= videoLayoutStart(config) && phaseAt(config, now) <= 12);
+}
 export function phaseAt(config, now = Date.now()) {
   if (config.preview) return 0;
   const start = Date.parse(config.start + "T00:00:00+03:00"),

@@ -750,6 +750,7 @@ test("В 06:00 МСК экран эфира перестраивается бе�
     window.Audio = class {
       play() {
         window.radioStarts++;
+        if (document.querySelector("iframe.comdiPlayer")) window.concurrentPlayback = true;
         this.onplaying?.();
         return Promise.resolve();
       }
@@ -781,17 +782,26 @@ test("В 06:00 МСК экран эфира перестраивается бе�
   const initialRadio = page.getByRole("button", { name: "Слушать эфир" });
   await initialRadio.waitFor();
   assert.equal(await page.locator(".layout.videoFirst").count(), 0);
+  assert.equal(await page.locator(".chatForm").count(), 0);
   await initialRadio.click();
   await page.getByRole("button", { name: "Пауза", exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.radioStarts), 1);
   assert.equal(await page.locator("iframe.comdiPlayer").count(), 0);
   await page.locator(".layout.videoFirst").waitFor();
+  await page.locator(".chatForm").waitFor();
   await page.locator("iframe.comdiPlayer").waitFor({ state: "attached" });
-  const lockedRadio = page.getByRole("button", { name: "Слушать эфир" });
-  assert.equal(await lockedRadio.isDisabled(), true);
+  const radioButton = page.getByRole("button", { name: "Слушать эфир" });
+  assert.equal(await radioButton.isEnabled(), true);
   assert.equal(await page.evaluate(() => window.radioStarts), 1);
   assert.ok(await page.evaluate(() => window.radioStops) >= 1);
-  assert.equal(await page.getByText("Радио выключено во время видеотрансляции", { exact: true }).filter({ visible: true }).count(), 1);
+  await radioButton.click();
+  await page.getByRole("button", { name: "Пауза", exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.radioStarts), 2);
+  assert.equal(await page.locator("iframe.comdiPlayer").count(), 0);
+  await page.getByRole("button", { name: "Вернуться к видео" }).click();
+  await page.locator("iframe.comdiPlayer").waitFor({ state: "attached" });
+  assert.equal(await page.evaluate(() => window.radioStarts), 2);
+  assert.equal(await page.evaluate(() => Boolean(window.concurrentPlayback)), false);
   for (const width of [1440, 768, 390]) {
     await page.setViewportSize({ width, height: 900 });
     const bounds = await page.evaluate(() => {
@@ -809,6 +819,6 @@ test("В 06:00 МСК экран эфира перестраивается бе�
       assert.ok(bounds.radio.top >= bounds.video.bottom);
       assert.ok(bounds.chat.top >= bounds.radio.bottom);
     }
-    assert.equal(await lockedRadio.isDisabled(), true);
+    assert.equal(await radioButton.isEnabled(), true);
   }
 });
