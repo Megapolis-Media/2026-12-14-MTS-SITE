@@ -68,7 +68,7 @@ import {
   usePortal, cardUrl, event as trackEvent,
 } from "./editor/participant";
 import { AccountGate, PasswordChangeForm, readAccountLink } from "./editor/account";
-import { adminPreviewPath, cardIntakePausedMessage, chatModerator, documentUrl, keepPrepositions, regions as trackRegions, siteDocuments } from "./editor/shared.mjs";
+import { adminPreviewPath, cardIntakePausedMessage, chatModerator, documentUrl, keepPrepositions, regions as trackRegions, siteDocuments, storyLeaderLimit } from "./editor/shared.mjs";
 import { AudioMap, TraditionForm, MapEditor, regions as mapRegions } from "./audioMap";
 import { mapRegionOf, regionOf } from "./map-geography.mjs";
 import { ComdiPlayer, useRadioStream } from "./broadcast";
@@ -744,7 +744,7 @@ function CalendarHeading() {
   </>;
 }
 function Calendar({ hideHeading = false }) {
-  let { phase, s, available, closed, visit, notify } = useDemo();
+  let { phase, s, available, closed, visit, notify, after } = useDemo();
   let [feature, show] = state(phase > 0 && phase <= 12 ? phase : 1),
     [active, turn] = state(0),
     [hovered, hover] = state(0),
@@ -753,7 +753,7 @@ function Calendar({ hideHeading = false }) {
     swiped = ref(false),
     tm = ref();
   effect(() => () => clearTimeout(tm.current), []);
-  const previewOnly = (n) => s.user.verified && s.user.admin && (!available(n) || (closed(n) && !(n >= 8 && s.done.includes(n))));
+  const previewOnly = (n) => s.user.verified && s.user.admin && (!available(n) || (closed(n) && !(n >= 8 && s.done.includes(n)) && !(n === 4 && after)));
   function open(n) {
     if (active) return;
     if (previewOnly(n)) {
@@ -2375,6 +2375,7 @@ function Stories() {
     [cat, pick] = state(""),
     [consent, setConsent] = state(false),
     [filter, filterBy] = state(""),
+    [showWinners, setShowWinners] = state(false),
     [editing, edit] = state(-1),
     [err, error] = state(""),
     [likeError, setLikeError] = state(""),
@@ -2382,15 +2383,16 @@ function Stories() {
     [sending, setSending] = state(false),
     [ok, sent] = state(false);
   const profanity = storyProfanityError(text);
-  const visibleStories = feed
+  const rankedStories = feed
     .map(([author, story, count, id, category, liked]) => {
       const selected = linked ? liked : s.likes.includes(id);
       return { id, author, story, category, liked: Boolean(selected), likes: count + Number(!linked && selected) };
     })
-    .filter(({ category }) => !filter || category === filter)
-    .sort((a, b) => b.likes - a.likes);
+    .sort((a, b) => b.likes - a.likes || b.id - a.id);
+  const visibleStories = rankedStories.filter(({ category }) => !filter || category === filter);
 
   async function toggleLike(id, liked) {
+    if (after) return;
     if (!linked) {
       patch((old) => ({ likes: liked ? old.likes.filter((x) => x !== id) : [...old.likes, id] }));
       return;
@@ -2436,7 +2438,50 @@ function Stories() {
     sent(true);
     document.querySelector("dialog").scrollTop = 0;
   }
-  if (ok)
+  function renderStory({ id, author, story, category, likes, liked }, rank) {
+    return (
+      <div className="box storyCard" key={id}>
+        {rank ? <div className="winnerByline"><span className="winnerRank">{rank} место</span><strong>{author}</strong></div> : category && <small>{category}</small>}
+        <p>{story}</p>
+        <div className="spread">
+          {!rank && <small>{author}</small>}
+          {after || rank ? (
+            <span className="like storyLikeCount" aria-label={`Оценок: ${likes}`}>
+              <Heart aria-hidden="true" fill={liked ? "currentColor" : "none"} />{likes}
+            </span>
+          ) : (
+            <button type="button" disabled={liking || s.blocked} aria-label={`Нравится · ${author} · Оценок: ${likes}`} aria-pressed={liked} className="like" onClick={() => toggleLike(id, liked)}>
+              <Heart aria-hidden="true" fill={liked ? "currentColor" : "none"} />{likes}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+  function openWinners(value) {
+    setShowWinners(value);
+    if (!value) filterBy("");
+    document.querySelector("dialog")?.scrollTo({ top: 0 });
+  }
+  const storyNavigation = <div className="duo" role="group" aria-label="Итоги конкурса">
+    <Btn soft={!showWinners} aria-pressed={showWinners} onClick={() => openWinners(true)}>Победители конкурса</Btn>
+    <Btn soft={showWinners} aria-pressed={!showWinners} onClick={() => openWinners(false)}>Все истории</Btn>
+  </div>;
+  if (after && showWinners) return (
+    <div className="stack storyWinners">
+      {storyNavigation}
+      <h3>Победители конкурса</h3>
+      <p>Шесть самых популярных историй в каждой категории</p>
+      {topics.map((topic) => {
+        const winners = rankedStories.filter((story) => story.category === topic && story.likes > 0).slice(0, storyLeaderLimit);
+        return <section className="stack" key={topic}>
+          <h4>{topic}</h4>
+          {winners.length ? winners.map((story, index) => renderStory(story, index + 1)) : <p className="muted">В этой категории пока нет историй с лайками</p>}
+        </section>;
+      })}
+    </div>
+  );
+  if (ok && !after)
     return (
       <Success
         title="Твой момент стал частью нашего года!"
@@ -2450,7 +2495,10 @@ function Stories() {
   const canSubmit = (!publicPreview || s.user.verified) && !after && (!phase || phase >= 4);
   return (
     <div className="stack">
-      <p><b>Больше лайков — ближе к призам!</b><br />Авторы 6 самых популярных историй в каждой из 5 категорий получат подарки</p>
+      {after ? <>
+        <p><b>Голосование завершено!</b><br />Поздравляем победителей конкурса</p>
+        {storyNavigation}
+      </> : <p><b>Больше лайков — ближе к призам!</b><br />Авторы 6 самых популярных историй в каждой из 5 категорий получат подарки</p>}
       {canSubmit && (s.stories.length < 3 || editing >= 0) ? (
         <form className="stack storyForm" onSubmit={submit}>
           <Line title="Категория">
@@ -2574,26 +2622,7 @@ function Stories() {
       {visibleStories.length === 0 && (
         <p className="muted">{filter ? "В этой категории пока нет историй." : "Пока нет опубликованных историй."}</p>
       )}
-      {visibleStories.map(({ id, author, story, category, likes, liked }) => (
-        <div className="box storyCard" key={id}>
-          {category && <small>{category}</small>}
-          <p>{story}</p>
-          <div className="spread">
-            <small>{author}</small>
-            <button
-              type="button"
-              disabled={liking || s.blocked}
-              aria-label={`Нравится · ${author} · Оценок: ${likes}`}
-              aria-pressed={liked}
-              className="like"
-              onClick={() => toggleLike(id, liked)}
-            >
-              <Heart aria-hidden="true" fill={liked ? "currentColor" : "none"} />
-              {likes}
-            </button>
-          </div>
-        </div>
-      ))}
+      {visibleStories.map((story) => renderStory(story))}
     </div>
   );
 }

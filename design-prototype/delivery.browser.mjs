@@ -870,3 +870,53 @@ test("В 06:00 МСК экран эфира перестраивается бе�
     assert.equal(await radioButton.isEnabled(), true);
   }
 });
+
+test("Итоги конкурса историй показывают имена, тексты и шесть лидеров каждой категории без голосования", async (t) => {
+  const { origin } = await fixture(t, true);
+  const browser = await chromium.launch({
+    ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : { channel: "chrome" }),
+    args: ["--disable-background-networking"],
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+  const member = { email: "fixture@mts.ru", first: "Мария", last: "Орлова", city: 0, company: "МТС", verified: true };
+  const categories = ["Личное достижение", "Победа команды", "Забавная история", "Люди, которым хочется сказать спасибо", "Другое"];
+  const stories = categories.flatMap((category, c) => Array.from({ length: 7 }, (_, i) => [
+    `Автор ${c + 1}-${i + 1} · Москва`, `История ${c + 1}-${i + 1}`, i + 1, c * 7 + i + 1, category, false,
+  ]));
+  let voteRequests = 0;
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname === "/local/state") return route.fulfill({ json: {
+      config: { ...defaults, preview: false, visibility: "off" }, phase: 13, serverNow: Date.now(), member,
+      chat: [], mine: [], stories, documents: [], stream: { cursor: 0, binding: "test" },
+    } });
+    if (url.pathname === "/local/event") return route.fulfill({ json: { ok: true } });
+    if (url.pathname === "/local/story-like") voteRequests++;
+    return url.pathname.startsWith("/local/") ? route.abort() : route.continue();
+  });
+  await page.goto(origin);
+  await page.locator('.board button[aria-label^="Окошко 4."]').click();
+  const openWinners = page.getByRole("button", { name: "Победители конкурса", exact: true });
+  await openWinners.waitFor();
+  const allStories = page.getByRole("button", { name: "Все истории", exact: true });
+  assert.equal(await allStories.getAttribute("aria-pressed"), "true");
+  await page.getByRole("button", { name: "Другое", exact: true }).click();
+  assert.equal(await page.locator(".storyLikeCount").count(), 7);
+  await allStories.click();
+  assert.equal(await page.locator(".storyLikeCount").count(), 35);
+  assert.equal(await page.locator("button.like").count(), 0);
+  await openWinners.click();
+  assert.equal(await openWinners.getAttribute("aria-pressed"), "true");
+  assert.equal(await allStories.isVisible(), true);
+  const winners = page.locator(".storyWinners .storyCard");
+  assert.equal(await winners.count(), 30);
+  assert.match(await winners.first().innerText(), /Автор 1-7 · Москва/);
+  assert.match(await winners.first().innerText(), /История 1-7/);
+  assert.equal(await page.locator(".winnerRank").filter({ hasText: "6 место" }).count(), 5);
+  assert.equal(await page.locator("button.like").count(), 0);
+  assert.equal(voteRequests, 0);
+  await page.getByRole("button", { name: "Все истории", exact: true }).click();
+  assert.equal(await page.locator(".storyLikeCount").count(), 35);
+});
