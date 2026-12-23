@@ -850,6 +850,23 @@ test("SQLite → PostgreSQL, очередь, авторизация, публи�
   assert.equal(problems.addresses.find(row => row.email === "never-registered@mts.ru").status, "login_failed");
   assert.equal(problems.addresses.find(row => row.email === "outside@fixture.invalid").status, "rejected");
 
+  const firstTime = client(port);
+  await firstTime.state();
+  const firstTimeEmail = "register-after-recovery@mts.ru";
+  for (const email of [firstTimeEmail, ...Array.from({ length: 4 }, (_, n) => `recovery-only-${n}@mts.ru`)]) {
+    const reply = await firstTime.send("/local/account-recover", { email }, 202);
+    assert.deepEqual(reply, { status: "accepted", retryAfterSeconds: 60 });
+  }
+  const recoveryLimit = await firstTime.send("/local/account-recover", { email: "recovery-over-limit@mts.ru" }, 429);
+  assert.equal(recoveryLimit.code, "AUTH_MAIL_RATE_LIMITED");
+  const firstTimeForm = { email: firstTimeEmail, first: "Тест", last: "Регистрация", company: "МТС", city: 0, consent: true };
+  const firstTimeRequest = await firstTime.send("/local/account-register", firstTimeForm, 202);
+  assert.equal(firstTimeRequest.status, "queued");
+  assert.ok(firstTimeRequest.job);
+  await until(() => messages.get(firstTimeEmail)?.template === "register", "registration after recovery limit");
+  const registrationLimit = await firstTime.send("/local/account-register", firstTimeForm, 429);
+  assert.equal(registrationLimit.code, "AUTH_MAIL_RATE_LIMITED");
+
   const limited = client(port);
   await limited.state();
   const registration = { email: "limited@mts.ru", first: "Тест", last: "Автор", company: "МТС", city: 0, consent: true };

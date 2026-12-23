@@ -143,7 +143,7 @@ const waitText = {
   cancelled: "Это письмо больше не актуально. Используй ссылку из последнего письма или запроси новое.",
   accepted: "Если регистрация ещё не завершена, мы отправим письмо со ссылкой.",
 };
-const neutral = "Если для этого адреса доступно восстановление, мы отправим письмо со ссылками для входа и смены пароля.";
+const recoveryMessage = "Если аккаунт уже создан, мы отправим письмо для восстановления. Если ты впервые на сайте, зарегистрируйся.";
 
 export function AccountGate({ link, dismissLink, onLogin, openHelp, Btn, Line, ErrorText, Fields, Terms }) {
   const [pending, setPending] = useState(() => link ? null : readWait());
@@ -160,6 +160,7 @@ export function AccountGate({ link, dismissLink, onLogin, openHelp, Btn, Line, E
   const [inspection, recheck] = useState(0);
   const seconds = useSeconds(deadline);
   const status = useRegistrationStatus(view === "waiting" ? pending : null);
+  const waitingForRecovery = view === "waiting" && pending?.kind === "recover";
   const passwordVisible = view === "login" || view === "link" && action && action.purpose !== "quick";
   const invitationEmail = view === "link" && action?.invitationEmail;
   const heading = useRef();
@@ -305,7 +306,8 @@ export function AccountGate({ link, dismissLink, onLogin, openHelp, Btn, Line, E
 
   const backToLogin = () => link ? dismissLink() : navigate("login");
   const title = { login: "Вход", register: "Регистрация", recover: "Восстановление доступа",
-    resend: "Новое письмо", waiting: "Проверь рабочую почту", updated: "Пароль изменён",
+    resend: "Новое письмо", waiting: waitingForRecovery ? "Запрос на восстановление" : "Проверь рабочую почту",
+    updated: "Пароль изменён",
     link: action?.purpose === "register" ? "Заверши регистрацию"
       : action?.purpose === "reset" ? "Новый пароль" : action?.purpose === "quick" ? "Быстрый вход" : "Подтверждение по почте",
   }[view];
@@ -345,7 +347,7 @@ export function AccountGate({ link, dismissLink, onLogin, openHelp, Btn, Line, E
       </>}
       {view === "waiting" && <>
         <p role={["failed", "expired", "undelivered", "address_rejected"].includes(status) ? "alert" : "status"}>
-          {pending.kind === "recover" ? neutral : waitText[status] || waitText.queued}
+          {waitingForRecovery ? recoveryMessage : waitText[status] || waitText.queued}
         </p>
         {pending.job && ["failed", "undelivered", "unknown", "soft_bounced", "address_rejected"].includes(status) && (
           <small>Номер письма <span style={{ overflowWrap: "anywhere" }}>{pending.job}</span></small>
@@ -368,14 +370,13 @@ export function AccountGate({ link, dismissLink, onLogin, openHelp, Btn, Line, E
         {view === "login" ? "Войти" : seconds > 0 ? `Повтор через\u00a0${seconds}\u00a0с`
           : view === "register" ? "Подтвердить почту" : "Отправить письмо"}
       </Btn>}
-      {view === "login" ? (
+      {!["link", "updated"].includes(view) && (
         <div className="row loginActions">
-          <Btn soft disabled={busy} onClick={() => { editForm({ email }); navigate("register"); }}>Зарегистрироваться</Btn>
-          <Btn soft disabled={busy} onClick={() => navigate("recover")}>Не помню пароль</Btn>
-        </div>
-      ) : !["link", "updated"].includes(view) && (
-        <div className="row loginActions">
-          <Btn soft disabled={busy} onClick={() => { if (form.email) setEmail(form.email); navigate("login"); }}>Ко входу</Btn>
+          {view === "login"
+            ? <Btn soft disabled={busy} onClick={() => navigate("recover")}>Не помню пароль</Btn>
+            : <Btn soft disabled={busy} onClick={() => { if (form.email) setEmail(form.email); navigate("login"); }}>Ко входу</Btn>}
+          {(view === "login" || view === "recover" || waitingForRecovery) &&
+            <Btn variant="alternate" disabled={busy} onClick={() => { editForm({ email }); navigate("register"); }}>Зарегистрироваться</Btn>}
           {registrationConflict && <Btn soft onClick={() => { setEmail(form.email); navigate("recover"); }}>Восстановить доступ</Btn>}
         </div>
       )}
