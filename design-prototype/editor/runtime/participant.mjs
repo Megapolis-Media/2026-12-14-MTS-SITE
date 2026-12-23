@@ -1,7 +1,7 @@
 import { admitChat, lastChatAt } from "./admission.mjs";
 import { accountAction, accountPaths } from "./account.mjs";
 import { profileCities, profileCityAt } from "../profile-cities.mjs";
-import { chatBlockKey, regions, queues, keyFor, phaseAt } from "../shared.mjs";
+import { chatBlockKey, regions, queues, keyFor, phaseAt, chatAccepting } from "../shared.mjs";
 import { mapRegionOf, regionOf } from "../../map-geography.mjs";
 import { backgrounds, captions, topics } from "../../content.js";
 import { chatProfanityError, storyTextError } from "../../story-text.mjs";
@@ -482,8 +482,10 @@ export async function participant(db, context) {
     author,
   )).map(unpack);
   if (!config.preview) {
-    if (kind === "traditions" || kind === "chat")
+    if (kind === "traditions")
       check(phase >= 8 && phase <= 12, "Доступно во время эфира");
+    if (kind === "chat")
+      check(chatAccepting(config), "Чат пока закрыт");
     if (kind === "answers") check(phase === b.round, "Приём ответов завершён");
     const door = { stories: 4, tracks: 2, cards: 6 }[kind];
     if (door && !generation && !adminCard) check(phase >= door && phase < 13, "Приём закрыт");
