@@ -871,7 +871,7 @@ test("В 06:00 МСК экран эфира перестраивается бе�
   }
 });
 
-test("Итоги конкурса историй показывают имена, тексты и шесть лидеров каждой категории без голосования", async (t) => {
+test("После эфира видны призы всех победителей, а готовые открытки можно скачать без новой генерации", async (t) => {
   const { origin } = await fixture(t, true);
   const browser = await chromium.launch({
     ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : { channel: "chrome" }),
@@ -884,15 +884,21 @@ test("Итоги конкурса историй показывают имена
   const stories = categories.flatMap((category, c) => Array.from({ length: 7 }, (_, i) => [
     `Автор ${c + 1}-${i + 1} · Москва`, `История ${c + 1}-${i + 1}`, i + 1, c * 7 + i + 1, category, false,
   ]));
+  const { default: sharp } = await import("sharp");
+  const postcard = await sharp({ create: { width: 4, height: 4, channels: 3, background: "#ffffff" } }).jpeg().toBuffer();
+  const mine = [{ id: 42, kind: "cards", status: "approved", hasMedia: true, created: Date.now() }];
   let voteRequests = 0;
+  let generationRequests = 0;
   await page.route("**/*", (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
     if (url.pathname === "/local/state") return route.fulfill({ json: {
       config: { ...defaults, preview: false, visibility: "off" }, phase: 13, serverNow: Date.now(), member,
-      chat: [], mine: [], stories, documents: [], stream: { cursor: 0, binding: "test" },
+      chat: [], mine, stories, documents: [], stream: { cursor: 0, binding: "test" },
     } });
     if (url.pathname === "/local/event") return route.fulfill({ json: { ok: true } });
+    if (url.pathname === "/local/media/42") return route.fulfill({ contentType: "image/jpeg", body: postcard });
+    if (url.pathname === "/local/card-generation" && route.request().method() === "POST") generationRequests++;
     if (url.pathname === "/local/story-like") voteRequests++;
     return url.pathname.startsWith("/local/") ? route.abort() : route.continue();
   });
@@ -912,6 +918,15 @@ test("Итоги конкурса историй показывают имена
   assert.equal(await allStories.isVisible(), true);
   const winners = page.locator(".storyWinners .storyCard");
   assert.equal(await winners.count(), 30);
+  const prizes = await page.locator(".storyWinners .winnerPrize").allTextContents();
+  const standardPrizes = ["Жилетка", "Жилетка", "Плед + свеча", "Шапка + шопер", "Набор елочных игрушек"];
+  assert.deepEqual(prizes, [
+    ...standardPrizes, "Гном",
+    ...standardPrizes, "Чай «Букет императрицы»",
+    ...standardPrizes.slice(0, 4), "Имаджинариум", "Гном",
+    ...standardPrizes, "Чай «Букет императрицы»",
+    "Жилетка", "Плед + свеча", "Шапка + шопер", "Имаджинариум", "Пряничный домик + кружка", "Гном",
+  ]);
   assert.match(await winners.first().innerText(), /Автор 1-7 · Москва/);
   assert.match(await winners.first().innerText(), /История 1-7/);
   assert.equal(await page.locator(".winnerRank").filter({ hasText: "6 место" }).count(), 5);
@@ -919,4 +934,15 @@ test("Итоги конкурса историй показывают имена
   assert.equal(voteRequests, 0);
   await page.getByRole("button", { name: "Все истории", exact: true }).click();
   assert.equal(await page.locator(".storyLikeCount").count(), 35);
+  await page.getByRole("button", { name: "Закрыть", exact: true }).click();
+  await page.locator('.board button[aria-label^="Окошко 6."]').click();
+  await page.getByText("Создание открыток завершено", { exact: true }).waitFor();
+  assert.equal(await page.locator('dialog input[type="file"]').count(), 0);
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Скачать", exact: true }).click(),
+  ]);
+  assert.equal(download.suggestedFilename(), "Открытка-1.jpg");
+  assert.deepEqual(readFileSync(await download.path()), postcard);
+  assert.equal(generationRequests, 0);
 });
