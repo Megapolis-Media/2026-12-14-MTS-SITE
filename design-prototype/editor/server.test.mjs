@@ -896,6 +896,7 @@ test("Сервер кабинета и восемь типов заявок", as
   await like("other", storyId, true, 409);
   await like("other", storyId, false, 409);
   assert.deepEqual((await getSite("other")).stories, storyVotes);
+  await create("cards", {}, 409);
   await call("/local/account-logout", "admin", {});
   await endpoint("state", undefined, 401);
 });

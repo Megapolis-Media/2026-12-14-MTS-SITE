@@ -115,7 +115,7 @@ export async function participant(db, context) {
     check(path === cardGenerationPath, "Метод не поддерживается", 405);
     if (post && db.pg) await db.lock("admin-roles", true);
     const adminTest = db.pg && await hasAdminRole(get, member.email, initialAdmins);
-    const enabledFor = (settings) => db.pg &&
+    const enabledFor = (settings) => db.pg && phaseAt(settings) !== 13 &&
       (adminTest && context.cardGenerationAdminEnabled || cardWindowOpen(settings) && context.cardGenerationEnabled);
     if (!post) {
       const paused = !adminTest && config.cardIntakePaused === true;
@@ -131,7 +131,8 @@ export async function participant(db, context) {
     }
     await db.lock("author/" + author);
     const currentConfig = await admitParticipantCard(db, adminTest);
-    if (!adminTest) check(cardWindowOpen(currentConfig), "Создание открыток сейчас закрыто", 409);
+    if (!adminTest || phaseAt(currentConfig) === 13)
+      check(cardWindowOpen(currentConfig), "Создание открыток сейчас закрыто", 409);
     check(enabledFor(currentConfig), "Замена одежды пока недоступна", 503);
     await rate("card-generation/" + author, 6, 60000);
     const source = cardGenerationInput(b, context.cardPhotoOnly);
@@ -459,8 +460,9 @@ export async function participant(db, context) {
   const generation = kind === "cards" && b.generationJob
     ? await cardGenerationForSave(db, author, b.generationJob, Boolean(adminCard)) : null;
   if (generation?.card_entry) return send({ id: Number(generation.card_entry) });
-  if (kind === "cards" && !cardAdmin && !generation) {
+  if (kind === "cards" && !generation && (!cardAdmin || phase === 13)) {
     await admitParticipantCard(db);
+    check(phase !== 13, "Создание открыток сейчас закрыто", 409);
     check(!(db.pg && accounts), "Сначала отправь фото на обработку в окошке открыток", 409);
   }
   const email = profile;
