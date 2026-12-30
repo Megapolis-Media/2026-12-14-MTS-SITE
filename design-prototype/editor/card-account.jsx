@@ -22,7 +22,7 @@ export function CardProviderStatus({ settings }) {
       <div>
         <dt>Текущий сервис</dt>
         <dd aria-live="polite">{providerTitle(provider)}</dd>
-        <small>{mode === "portrait" ? "Удаление фона" : "Замена одежды"}</small>
+        <small>{mode === "postcard" ? "Готовая открытка" : "Замена одежды"}</small>
       </div>
       <div>
         <dt>Состояние сервиса</dt>
@@ -55,7 +55,7 @@ function CardProviderPicker({ settings, saving, saveSetting }) {
           {!providers.includes(provider) && <option value={provider} disabled>{providerTitle(provider)}</option>}
           {providers.map((id) => (
             <option key={id} value={id}>
-              {providerTitle(id)} · {id === "comfyui" ? "удаление фона" : "замена одежды"}
+              {providerTitle(id)} · {id === "comfyui" ? "готовая открытка" : "замена одежды"}
             </option>
           ))}
         </select>
@@ -74,7 +74,7 @@ export function CardGenerationSettings({ api, onSessionExpired, closed }) {
   const [unavailable, setUnavailable] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
-  const codex = settings?.provider === "codex" || (settings && !settings.provider && settings.mode !== "portrait");
+  const codex = settings?.provider === "codex" || (settings && !settings.provider && settings.mode === "clothing");
 
   useEffect(() => {
     if (saving) return;
@@ -132,17 +132,27 @@ export function CardGenerationSettings({ api, onSessionExpired, closed }) {
               onChange={(event) => saveSetting("card-intake", { paused: event.target.checked })} />
             Приостановить создание открыток для пользователей
           </label>
+          {closed && settings.provider && settings.provider !== "ideogram" && (
+            <label className="check">
+              <input type="checkbox" checked={settings.adminAfterLive === true} disabled={saving}
+                onChange={(event) => saveSetting("card-admin-generation", { enabled: event.target.checked })} />
+              Разрешить генерацию открыток администраторам
+            </label>
+          )}
           <CardProviderPicker key={settings.provider} settings={settings} saving={saving} saveSetting={saveSetting} />
-          {closed ? <small>После эфира создание открыток закрыто, в том числе для проверки.</small>
-            : settings.adminEnabled && <a className="link" href={adminPreviewPath + "?door=6"}>Проверить генерацию в окошке №6</a>}
+          {closed && <small>После эфира создание открыток для участников закрыто.</small>}
+          {settings.adminEnabled && <a className="link" href={adminPreviewPath + "?door=6"}>Проверить генерацию в окошке №6</a>}
+          {closed && settings.adminAfterLive && !settings.adminEnabled && (
+            <small role="status">Проверка станет доступна, когда выбранный сервис будет готов.</small>
+          )}
         </>
       ) : <p role="status">{unavailable ? "Не удалось получить состояние генерации." : "Проверяем состояние генерации…"}</p>}
       {saving && <small role="status">Сохраняем настройку…</small>}
       {saveError && <p role="alert">{saveError}</p>}
       <section className="stack cardProcessing" aria-labelledby="card-processing-title">
         <h3 id="card-processing-title">Обработка фото</h3>
-        {settings?.mode === "portrait" && <p>ComfyUI убирает фон и сохраняет одежду. Оформление и надпись добавляет сайт.</p>}
-        {processingOptions.filter(([key]) => key !== "outpaint" || codex).map(([key, title, hint]) => (
+        {settings?.mode === "postcard" && <p>ComfyUI заменяет одежду, убирает фон и собирает открытку с выбранным фоном и надписью.</p>}
+        {processingOptions.filter(([key]) => key !== "outpaint" || codex || settings?.mode === "postcard").map(([key, title, hint]) => (
           <label key={key} className="check cardProcessingOption">
             <input type="checkbox" checked={settings?.processing?.[key] === true} disabled={!settings?.processing || saving}
               aria-labelledby={"card-processing-" + key} aria-describedby={"card-processing-hint-" + key}

@@ -25,7 +25,7 @@ import { parseDeliveryReport } from "./mail-delivery-report.mjs";
 import { participantMail } from "../participant-code-mail.mjs";
 import { moscowDay } from "../daily-report.mjs";
 import { configuredCardRoutes } from "./card-providers.mjs";
-import { testPortraitQueue } from "./portrait.integration.mjs";
+import { testPostcardQueue } from "./portrait.integration.mjs";
 import { cardWindowOpen, packCardGeneration, processCardGenerations, reserveCardGeneration } from "./card-generation.mjs";
 
 const origin = "https://mts.test";
@@ -62,7 +62,9 @@ function client(port, jar = {}) {
     if (response.statusCode === 429 && path === "/local/entry") {
       assert.equal(Number(response.headers["retry-after"]), JSON.parse(Buffer.concat(chunks).toString()).retryAfterSeconds);
     }
-    if (response.headers["content-type"] === "application/pdf") return Buffer.concat(chunks);
+    const type = response.headers["content-type"];
+    if (type === "application/pdf") return Buffer.concat(chunks);
+    if (type === "image/jpeg" || type === "image/png") return { type, bytes: Buffer.concat(chunks) };
     return JSON.parse(Buffer.concat(chunks).toString());
   }
   return { send, cookies, state: () => send("/local/state", {}) };
@@ -76,6 +78,48 @@ async function subscribe(port, visitor, stream, route = "local", from = origin) 
   await once(socket, "open");
   await until(() => messages.length, "WS initial batch");
   return { socket, messages, events: () => messages.flatMap(m => m.events ?? []) };
+}
+
+async function testPostLiveCardGeneration({ admin, participant, guest, store, photoRequest, edited }) {
+  const toggle = "/admin/api/card-admin-generation";
+  const intake = "/admin/api/card-intake";
+  const job = "/local/card-generation";
+  const upload = () => ({ ...photoRequest, requestId: randomUUID() });
+  const checkAccess = async (enabled, paused) => {
+    const stats = await admin.send("/admin/api/card-generation");
+    assert.equal(stats.adminAfterLive, enabled);
+    assert.equal(stats.adminEnabled, enabled);
+    assert.equal(stats.paused, paused);
+    assert.equal(stats.enabled, false);
+    const access = await admin.send(job);
+    assert.equal(access.adminTest, true);
+    assert.equal(access.enabled, enabled);
+    const publicAccess = await participant.send(job);
+    assert.equal(publicAccess.adminTest, false);
+    assert.equal(publicAccess.enabled, false);
+  };
+  assert.equal((await participant.state()).phase, 13);
+  await guest.send(toggle, { enabled: true }, 401);
+  await participant.send(toggle, { enabled: true }, 401);
+  await admin.send(toggle, { enabled: "true" }, 422);
+  await checkAccess(false, false);
+  await admin.send(job, upload(), 409);
+
+  const enableKey = randomUUID();
+  await admin.send(toggle, { enabled: true }, 200, enableKey);
+  await checkAccess(true, false);
+  await participant.send(job, upload(), 409);
+  await admin.send(intake, { paused: true });
+  await checkAccess(true, true);
+  assert.equal((await participant.send(job, upload(), 409)).code, "CARD_INTAKE_PAUSED");
+  assert.equal((await admin.send(job, upload(), 202)).adminTest, true);
+  assert.equal(await processCardGenerations({ store, concurrency: 1, render: async () => edited }), 1);
+
+  await admin.send(intake, { paused: false });
+  await admin.send(toggle, { enabled: false });
+  await admin.send(toggle, { enabled: true }, 200, enableKey); // replay must not reopen access
+  await checkAccess(false, false);
+  await admin.send(job, upload(), 409);
 }
 
 test("SQLite → PostgreSQL, очередь, авторизация, публикация, replay и отзыв", { timeout: 45000 }, async (t) => {
@@ -149,7 +193,7 @@ test("SQLite → PostgreSQL, очередь, авторизация, публи�
     providers: ["codex", "comfyui"], provider: "codex", mode: "clothing", healthy: null, avgMs: null, cleanupPending: 0,
     limit: null, remaining: null, reserved: 0, waiting: 0, running: 0, spent: 0, uncertain: 0, ready: 0, failed: 0,
     paused: false, enabled: Boolean(cardWindowOpen((await originalAdmin.state()).config)), adminEnabled: true,
-    processing: { outpaint: true, autoCenter: false },
+    adminAfterLive: false, processing: { outpaint: true, autoCenter: false },
   });
   await guest.send("/admin/api/card-generation", undefined, 401);
   await guest.send("/admin/api/card-account", { action: "connect" }, 401);
@@ -224,9 +268,9 @@ test("SQLite → PostgreSQL, очередь, авторизация, публи�
   assert.equal(cardStats.spent, 0);
   assert.equal(cardStats.ready, 6);
   await deps.forget("card-generation/" + legacyAuthor);
-  await testPortraitQueue({ store, admin: originalAdmin, guest, removedImages });
+  await testPostcardQueue({ store, admin: originalAdmin, guest, removedImages });
   await deps.forget("card-generation/" + legacyAuthor);
-  t.diagnostic("Проверены приём портрета, смена провайдера, восстановление и повторное подтверждение очистки");
+  t.diagnostic("Проверены готовая открытка ComfyUI, прежние портреты, смена провайдера, восстановление и очистка");
   const rollbackQueueTest = Error("rollback queue test");
   await assert.rejects(store.transaction(false, async (db) => {
     const source = packCardGeneration(photo, mask);
@@ -297,8 +341,11 @@ test("SQLite → PostgreSQL, очередь, авторизация, публи�
   const scheduled = { ...initialCardSettings.config, start: day(-4), date: day(3), preview: false };
   await admin.send("/admin/api/settings", { config: scheduled, version: initialCardSettings.version });
   assert.equal((await a.state()).phase, 5);
+  await admin.send("/admin/api/card-admin-generation", { enabled: true });
+  assert.equal((await admin.send("/local/card-generation")).enabled, true);
   assert.equal((await a.send("/local/card-generation")).enabled, false);
   await a.send("/local/card-generation", photoRequest, 409);
+  await admin.send("/admin/api/card-admin-generation", { enabled: false });
   await admin.send("/admin/api/settings", {
     config: { ...scheduled, start: day(-5) }, version: initialCardSettings.version + 1,
   });
@@ -490,6 +537,7 @@ test("SQLite → PostgreSQL, очередь, авторизация, публи�
   assert.equal(yesterdayReport.totals.map, 1);
   await admin.send("/admin/api/settings", { config: { ...voting, start: day(-8), date: day(-1) }, version: initialSettings.version + 1 });
   await other.send("/local/map-vote", { city: 0, fx: 2 }, 409);
+  await testPostLiveCardGeneration({ admin, participant: a, guest, store, photoRequest, edited });
   await admin.send("/admin/api/settings", { config: initialSettings.config, version: initialSettings.version + 2 });
   await a.send("/local/telemetry", { operation: "card_generate", result: "failed", id: randomUUID(), durationMs: 120 });
   await a.send("/local/telemetry", { operation: "arbitrary", result: "failed", id: randomUUID(), durationMs: 120 }, 422);

@@ -21,6 +21,7 @@ export async function publishChanges(db, { path, b, config }, result) {
       delete current.allowed;
       delete current.domains;
       delete current.cardProvider;
+      delete current.cardAdminAfterLive;
       await db.emit("public", { type: "config", config: current });
     }
   } else if (["/local/entry", "/admin/api/message", "/admin/api/edit"].includes(path)) {

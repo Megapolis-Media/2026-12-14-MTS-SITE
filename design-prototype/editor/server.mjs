@@ -19,7 +19,7 @@ import { createMailSender } from "./runtime/mail.mjs";
 import { applyMailDelivery, mailWebhookPath, readMailDelivery } from "./runtime/mail-webhook.mjs";
 import { saveMailRequest } from "./runtime/mail-history.mjs";
 import { operationFor, operationId, stage } from "./runtime/operations.mjs";
-import { cardCodexUsage, cardGenerationPath, cardGenerationImagePath, cardRequestLimit, cardWindowOpen, checkCardIntake } from "./runtime/card-generation.mjs";
+import { adminCardWindowOpen, cardCodexUsage, cardGenerationPath, cardGenerationImagePath, cardRequestLimit, cardWindowOpen, checkCardIntake } from "./runtime/card-generation.mjs";
 import { cardRoute, configuredCardRoutes } from "./runtime/card-providers.mjs";
 import { cardAccountPath } from "./runtime/card-codex.mjs";
 import { adminPreviewPath, phaseAt, queues, siteDocuments, documentUrl, maxDocumentBytes } from "./shared.mjs";
@@ -92,7 +92,7 @@ export function editorServer(folder, { publicOrigin, sendParticipantMail,
     const config = JSON.parse((await get("SELECT data FROM settings WHERE id=1")).data);
     const route = cardRoute(cardRoutes, config);
     if (route.enabled && cardWindowOpen(config) && config.cardIntakePaused !== true) return route.provider;
-    if ((route.enabled || route.adminEnabled) && phaseAt(config) !== 13 && await adminSession(get, headers, config))
+    if (route.adminEnabled && adminCardWindowOpen(config) && await adminSession(get, headers, config))
       return route.provider;
     checkCardIntake(config);
     check(cardWindowOpen(config), "Создание открыток сейчас закрыто", 409);

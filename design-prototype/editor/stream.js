@@ -3,7 +3,7 @@ import { storyLeaderLimit } from "./shared.mjs";
 // Retry a lost HTTP acknowledgement with exactly the same id and body.
 export async function command(url, data, signal, interactionId) {
   const pdf = typeof File !== "undefined" && data instanceof File;
-  const reliable = pdf || /\/(profile-city|entry|story-like|event|map-vote|account-register|account-resend|account-recover|account-invite|message|chat-mode|edit|settings|foreign-city|answer-key|answer-draw|user-role|user-reset-advent|user-reset-card-limit|card-generation|card-intake|card-processing|card-provider|card-delete|card-hide)$/.test(url);
+  const reliable = pdf || /\/(profile-city|entry|story-like|event|map-vote|account-register|account-resend|account-recover|account-invite|message|chat-mode|edit|settings|foreign-city|answer-key|answer-draw|user-role|user-reset-advent|user-reset-card-limit|card-generation|card-admin-generation|card-intake|card-processing|card-provider|card-delete|card-hide)$/.test(url);
   const headers = pdf ? { "Content-Type": "application/pdf", "X-Document-Name": encodeURIComponent(data.name) }
     : { "Content-Type": "application/json" };
   if (reliable) headers["Idempotency-Key"] = crypto.randomUUID();

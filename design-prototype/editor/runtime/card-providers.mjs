@@ -1,5 +1,4 @@
-import { cardGenerationPolicy, cardGenerationStats, cardProcessingSettings, cardWindowOpen } from "./card-generation.mjs";
-import { phaseAt } from "../shared.mjs";
+import { adminCardWindowOpen, cardGenerationPolicy, cardGenerationStats, cardProcessingSettings, cardWindowOpen } from "./card-generation.mjs";
 
 // Both API and worker get the same list. Only the worker gets outbound credentials.
 export function configuredCardRoutes(env, accounts) {
@@ -12,7 +11,7 @@ export function configuredCardRoutes(env, accounts) {
     if (provider === "comfyui" && env.MTS_PHOTO_ENABLED !== "1") throw Error("Укажите MTS_PHOTO_ENABLED=1 для ComfyUI");
     const policy = cardGenerationPolicy({ ...env, MTS_CARD_PROVIDER: provider }, accounts);
     routes.set(provider, {
-      ...policy, provider, mode: provider === "comfyui" ? "portrait" : "clothing",
+      ...policy, provider, mode: provider === "comfyui" ? "postcard" : "clothing",
       photoOnly: provider !== "ideogram", adminEnabled: accounts && provider !== "ideogram",
     });
   }
@@ -23,11 +22,11 @@ export function cardRoute(registry, config) {
   const provider = config.cardProvider ?? registry.primary;
   // Never send an image to an alternative service after a deployment change.
   return registry.routes.get(provider) ?? { provider, enabled: false, adminEnabled: false,
-    mode: provider === "comfyui" ? "portrait" : "clothing", photoOnly: true, limit: 0 };
+    mode: provider === "comfyui" ? "postcard" : "clothing", photoOnly: true, limit: 0 };
 }
 
 export async function portraitReady(db, now = Date.now()) {
-  const health = await db.get("SELECT healthy,checked_at FROM card_provider_health WHERE provider='comfyui'");
+  const health = await db.get("SELECT healthy,checked_at FROM card_provider_health WHERE provider='comfyui:postcard'");
   return health?.healthy === true && Number(health.checked_at) > now - 45000;
 }
 
@@ -41,7 +40,8 @@ export async function providerSettings(db, registry, config) {
     ...await cardGenerationStats(db, route.limit, route.provider),
     providers: [...registry.routes.keys()], provider: route.provider, mode: route.mode, healthy,
     paused, enabled: online && route.enabled && cardWindowOpen(config) && !paused,
-    adminEnabled: online && route.adminEnabled && phaseAt(config) !== 13,
+    adminAfterLive: config.cardAdminAfterLive === true,
+    adminEnabled: online && route.adminEnabled && adminCardWindowOpen(config),
     processing: cardProcessingSettings(config.cardProcessing),
   };
 }
@@ -90,7 +90,7 @@ export function startPortraitMaintenance(store, provider, metrics) {
     if (signal.aborted) return;
     metrics?.set("card_comfyui_up", Number(healthy));
     await store.transaction(false, db => db.run(`INSERT INTO card_provider_health(provider,healthy,checked_at)
-      VALUES ('comfyui',?,?) ON CONFLICT (provider) DO UPDATE SET healthy=excluded.healthy,checked_at=excluded.checked_at`,
+      VALUES ('comfyui:postcard',?,?) ON CONFLICT (provider) DO UPDATE SET healthy=excluded.healthy,checked_at=excluded.checked_at`,
     healthy, Date.now()));
   }, "card_comfyui_health_errors");
   every(2000, () => acknowledgePortraits(store, provider, signal), "card_comfyui_cleanup_errors");

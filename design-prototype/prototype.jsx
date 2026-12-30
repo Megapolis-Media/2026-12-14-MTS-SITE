@@ -426,14 +426,19 @@ function App() {
           return;
         }
       }
-      const autoCenter = (job ? job.layout?.autoCenter : portal.config.cardProcessing?.autoCenter) === true;
-      let file = job?.cardId ? cardUrl(job.cardId)
-        : await picture(6, { photo: generatedUrl || objectUrl || photo, bg, tx, cutout: Boolean(generatedUrl), autoCenter });
+      const postcard = job?.mode === "postcard";
+      let file = job?.cardId ? cardUrl(job.cardId) : null;
+      if (!file && !postcard) {
+        const autoCenter = (job ? job.layout?.autoCenter : portal.config.cardProcessing?.autoCenter) === true;
+        file = await picture(6, { photo: generatedUrl || objectUrl || photo, bg, tx, cutout: Boolean(generatedUrl), autoCenter });
+      }
       generation.finish();
       if (token !== session.current || signal.aborted) return;
       if ((linked || job?.adminTest) && !job?.cardId) {
         patch({ job: "Сохраняем открытку в профиле…" });
-        const data = { text: captions[tx], media: file, ...(job ? { generationJob: job.id } : {}) };
+        const data = postcard
+          ? { generationJob: job.id, text: captions[job.layout?.tx] }
+          : { text: captions[tx], media: file, ...(job ? { generationJob: job.id } : {}) };
         const { id } = job?.adminTest
           ? await (await cardFlow()).saveAdminCard(data, signal, measurement.id)
           : await portal.submit("cards", data, measurement.id);
@@ -2808,7 +2813,8 @@ function Cards() {
     selectedFile = ref(),
     loadVersion = ref(0);
   const connected = cardPhotoModule && (accountLogin || adminPreview);
-  const testing = access?.enabled && access.adminTest;
+  const testing = access?.enabled === true && access.adminTest === true;
+  const canGenerate = adminPreview ? testing : access?.enabled;
   const staff = adminPreview || s.user?.admin || access?.adminTest;
   const intakePaused = portal.config.cardIntakePaused === true;
   const paused = !staff && (intakePaused || access?.paused);
@@ -2817,7 +2823,7 @@ function Cards() {
   const savedRemaining = (linked && accountLogin ? s.cardLimitRemaining : undefined) ?? Math.max(0, 5 - total);
   const remaining = Math.min(savedRemaining, access?.remaining ?? 5);
   const checking = connected && !access && !accessError;
-  const unavailable = connected && access && !access.enabled;
+  const unavailable = connected && access && !canGenerate;
   const result = s.cardPreview || (total > count ? s.cards[0] : null);
   effect(() => {
     if (!connected || after) return;
@@ -2830,7 +2836,8 @@ function Cards() {
         previous(value.gallery.cards.length + value.gallery.hiddenCards.length);
         patch(value.gallery);
       }
-      const current = value.current;
+      // Closing intake does not cancel jobs already accepted for this account.
+      const current = !adminPreview || value.adminTest === true ? value.current : null;
       if (current && (!s.job || s.job === "Ошибка") && s.cardViewedJob !== current.id) {
         const { bg = 0, tx = 0 } = current.layout ?? {};
         background(bg);
@@ -2879,7 +2886,7 @@ function Cards() {
     }
   }
   function make() {
-    if (after || paused || accessError || (connected && !access?.enabled)) return;
+    if (after || paused || accessError || (connected && !canGenerate)) return;
     if (!photo) return error("Добавь фотографию");
     if (!yes) return error("Подтверди использование фото в макете");
     create(selectedFile.current || photo, bg, tx, jobError, connected ? access : null);

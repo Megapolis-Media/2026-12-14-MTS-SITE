@@ -33,7 +33,7 @@ test("ComfyUI включается явно, неизвестный провай
   const routes = configuredCardRoutes(env, true);
   assert.deepEqual([...routes.routes.keys()], ["comfyui", "ideogram", "codex"]);
   const pilot = cardRoute(routes, {});
-  assert.equal(pilot.mode, "portrait");
+  assert.equal(pilot.mode, "postcard");
   assert.equal(pilot.adminEnabled, true);
   assert.equal(pilot.enabled, false);
   assert.equal(cardRoute(routes, { cardProvider: "codex" }).mode, "clothing");
@@ -71,6 +71,37 @@ function fixture(...responses) {
   return { ...provider, render, calls, records, waits, events, start: time, advance(ms) { time += ms; } };
 }
 
+test("ComfyUI переносит параметры открытки на сервер и сохраняет готовый JPEG без пересборки", async () => {
+  const image = await sharp({ create: { width: 900, height: 1200, channels: 3, background: "#963" } }).jpeg().toBuffer();
+  const layout = { mode: "postcard", bg: 2, tx: 1, outpaint: false, autoCenter: true };
+  const f = fixture(job("done"), new Response(image, { headers: { "content-type": "image/jpeg" } }));
+  const result = await f.render({ layout });
+  assert.deepEqual(result, { composed: true, image });
+  const { photo: sent, ...params } = Object.fromEntries(f.calls[0].body);
+  assert.deepEqual(params, { mode: "postcard", template: "mts-2027-v1", bg: "2", tx: "1", outpaint: "0", autoCenter: "1" });
+  assert.deepEqual(Buffer.from(await sent.arrayBuffer()), photo);
+  assert.deepEqual(f.calls.map(c => c.method), ["PUT", "GET"]);
+});
+
+test("Открытка отклоняет старый PNG, неверные размеры, метаданные и лишние байты", async () => {
+  const layout = { mode: "postcard", bg: 0, tx: 2, outpaint: true, autoCenter: false };
+  const sourceCard = sharp({ create: { width: 900, height: 1200, channels: 3, background: "#c33" } });
+  const jpeg = await sourceCard.clone().jpeg().toBuffer();
+  const response = image => new Response(image, { headers: { "content-type": "image/jpeg" } });
+  for (const invalid of [png(), response(photo), response(await sharp(photo).jpeg().toBuffer()),
+    response(await sourceCard.clone().withMetadata().jpeg().toBuffer()),
+    response(Buffer.concat([jpeg, jpeg])), response(jpeg.subarray(0, -3))]) {
+    const f = fixture(job("done"), invalid);
+    await assert.rejects(f.render({ layout }), { generationReason: "invalid_result" });
+    assert.equal(f.calls.length, 2);
+  }
+  for (const fields of [{ bg: 3 }, { tx: -1 }, { autoCenter: 1 }, { mode: "unknown" }]) {
+    const f = fixture();
+    await assert.rejects(f.render({ layout: { ...layout, ...fields } }), { generationReason: "provider_rejected" });
+    assert.equal(f.calls.length, 0);
+  }
+});
+
 test("ComfyUI принимает только HTTPS origin и Bearer без пробелов", () => {
   for (const address of ["", "http://example.invalid", "https://user:password@example.invalid",
     baseUrl + "/jobs", baseUrl + "?token=bad", baseUrl + "#fragment"]) {
@@ -93,13 +124,13 @@ test("ComfyUI проверяет готовность, а DELETE вызывае�
   assert.equal(f.calls.length, 8);
   for (const [index, call] of f.calls.entries()) {
     assert.equal(call.method, index < 5 ? "GET" : "DELETE");
-    assert.equal(call.url, index < 5 ? baseUrl + "/health" : path);
+    assert.equal(call.url, index < 5 ? baseUrl + "/v1/health/postcard" : path);
     assert.equal(call.headers.Authorization, "Bearer " + token);
     assert.equal(call.redirect, "error");
   }
 });
 
-test("Предварительная проверка использует только /health и не выводит секреты", async () => {
+test("Предварительная проверка проверяет готовность сборки открытки и не выводит секреты", async () => {
   const env = { MTS_PHOTO_BASE_URL: baseUrl, MTS_PHOTO_TOKEN: token };
   assert.equal((await checkComfy({}, assert.fail)).error, "missing_token");
   assert.equal((await checkComfy({ ...env, NODE_TLS_REJECT_UNAUTHORIZED: "0" }, assert.fail)).error, "tls_disabled");
@@ -107,7 +138,7 @@ test("Предварительная проверка использует то�
     "invalid_configuration");
   for (const status of [200, 401, 403, 503]) {
     const result = await checkComfy(env, async (url, options) => {
-      assert.equal(url, baseUrl + "/health");
+      assert.equal(url, baseUrl + "/v1/health/postcard");
       assert.equal(options.method, "GET");
       assert.equal(options.redirect, "error");
       assert.equal(options.headers.Authorization, "Bearer " + token);

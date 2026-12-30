@@ -54,6 +54,11 @@ export function cardWindowOpen(config, now = Date.now()) {
   return config.preview || (phase >= 6 && phase < 13);
 }
 
+// Only for verified administrators. This never changes the participant window.
+export function adminCardWindowOpen(config, now = Date.now()) {
+  return phaseAt(config, now) !== 13 || config.cardAdminAfterLive === true;
+}
+
 function generationLimit(value) {
   const limit = Number(value ?? 0);
   if (!Number.isSafeInteger(limit) || limit < 0 || limit > 100000) throw Error("Проверьте MTS_CARD_GENERATION_LIMIT");
@@ -170,7 +175,7 @@ async function view(db, row, now = Date.now()) {
     WHERE state='queued' AND provider=? AND expires>? AND (created,id)<(?,?)`, row.provider, now, created, row.id)).n) : null;
   const savedCard = row.card_entry == null ? null : await db.get("SELECT data FROM entries WHERE id=? AND kind='cards'", row.card_entry);
   return {
-    id: row.id, state, mode: row.provider === "comfyui" ? "portrait" : "clothing",
+    id: row.id, state, mode: row.provider === "comfyui" ? (row.layout?.mode ?? "portrait") : "clothing",
     reason: expired ? "expired" : row.reason, expiresAt, position, adminTest: row.admin_test,
     waitMs: started != null ? Math.max(0, started - created) : state === "queued" ? Math.max(0, now - created) : null,
     generationMs: started != null && (state === "processing" || finished != null)
@@ -219,7 +224,9 @@ export async function reserveCardGeneration(db, {
   const reset = adminTest ? 0 : await cardLimitResetAt(db, author);
   now = Math.max(now, reset + 1);
   const identity = adminTest ? "test/" + requestId : "card/" + layout.bg + "/" + layout.tx + (reset ? "/reset/" + reset : "");
-  const prefix = portrait ? `portrait/${layout.bg}/${layout.tx}/` : "";
+  const prefix = !portrait ? "" : layout.mode === "postcard"
+    ? `postcard/mts-2027-v1/${layout.bg}/${layout.tx}/${layout.outpaint}/${layout.autoCenter}/`
+    : `portrait/${layout.bg}/${layout.tx}/`;
   const inputHash = createHash("sha256").update(prefix + identity + "/").update(source).digest("hex");
   await db.lock(admissionLock);
   if (portrait) {
@@ -291,15 +298,17 @@ export async function cardGenerationStatus(db, author, id) {
 
 export async function cardGenerationImage(db, author, id, now = Date.now()) {
   check(db.pg && uuid.test(id), "Изображение недоступно", 404);
-  const row = await db.get("SELECT result FROM card_generation_jobs WHERE id=? AND author=? AND expires>? AND state='ready'",
+  const row = await db.get(`SELECT result, (provider='comfyui' AND layout->>'mode'='postcard') AS postcard
+    FROM card_generation_jobs WHERE id=? AND author=? AND expires>? AND state='ready'`,
     id, author, now);
   check(row?.result, "Изображение недоступно", 404);
-  return row.result;
+  return row;
 }
 
 export async function cardGenerationForSave(db, author, id, admin, now = Date.now()) {
   check(db.pg && typeof id === "string" && uuid.test(id), "Открытка недоступна", 404);
-  const row = await db.get(`SELECT card_entry,created,expires,state,(result IS NOT NULL) AS has_result FROM card_generation_jobs
+  const row = await db.get(`SELECT card_entry,created,expires,state,layout,(result IS NOT NULL) AS has_result,
+    CASE WHEN provider='comfyui' AND layout->>'mode'='postcard' THEN result END AS postcard FROM card_generation_jobs
     WHERE id=? AND author=? AND (NOT admin_test OR ?)`, id, author, admin);
   check(row?.card_entry || row?.state === "ready" && row.has_result && Number(row.expires) > now,
     "Срок хранения фото истёк. Создай открытку заново.", 410);
@@ -415,6 +424,7 @@ export async function processCardGenerations({ store, render, metrics, concurren
       });
       const options = {
         jobId: job.id, providerId: job.provider_id, record, recordTokens, report, signal, compose,
+        layout: job.layout,
         startedAt: started, accepted: job.accepted_at != null,
         reconcile: portrait && Date.now() >= started + portraitDeadlineMs,
         allowOutpaint: !portrait && cardProcessingSettings(job.layout).outpaint,
@@ -423,7 +433,10 @@ export async function processCardGenerations({ store, render, metrics, concurren
       const composed = rendered?.composed === true;
       result = composed ? rendered.image : rendered;
       if (compose && !composed) result = await compose(result);
-      if (!png(result, composed || compose ? cardResultLimit : cardFileLimit)) throw generationError("invalid_result", "spent");
+      if (portrait && job.layout?.mode === "postcard") {
+        if (!composed || !Buffer.isBuffer(result) || result.length < 16 || result.length > cardFileLimit ||
+            result.readUIntBE(0, 3) !== 0xffd8ff) throw generationError("invalid_result", "spent");
+      } else if (!png(result, composed || compose ? cardResultLimit : cardFileLimit)) throw generationError("invalid_result", "spent");
       charge = "spent";
     } catch (error) {
       if (signal?.aborted) return;
