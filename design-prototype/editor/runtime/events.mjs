@@ -20,6 +20,7 @@ export async function publishChanges(db, { path, b, config }, result) {
       const current = JSON.parse((await db.get("SELECT data FROM settings WHERE id=1")).data);
       delete current.allowed;
       delete current.domains;
+      delete current.cardProvider;
       await db.emit("public", { type: "config", config: current });
     }
   } else if (["/local/entry", "/admin/api/message", "/admin/api/edit"].includes(path)) {

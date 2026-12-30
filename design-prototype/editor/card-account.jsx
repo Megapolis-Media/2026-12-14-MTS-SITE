@@ -11,12 +11,70 @@ const processingOptions = [
   ["outpaint", "Дорисовывать обрезанные края", "Дополняет одежду, если на фото обрезано плечо или рукав."],
   ["autoCenter", "Автокадрирование по центру", "Помещает весь портрет в центр рамки с сохранением пропорций."],
 ];
+const providerNames = { comfyui: "ComfyUI", codex: "Codex", ideogram: "Ideogram" };
+const providerTitle = (id) => providerNames[id] ?? id;
 
-export function CardGenerationSettings({ api, onSessionExpired }) {
+export function CardProviderStatus({ settings }) {
+  const { provider, mode, healthy, avgMs, cleanupPending } = settings;
+  if (!provider) return null;
+  return (
+    <dl className="cardSettingsDetails">
+      <div>
+        <dt>Текущий сервис</dt>
+        <dd aria-live="polite">{providerTitle(provider)}</dd>
+        <small>{mode === "portrait" ? "Удаление фона" : "Замена одежды"}</small>
+      </div>
+      <div>
+        <dt>Состояние сервиса</dt>
+        <dd role="status">{healthy == null ? "Нет данных" : healthy ? "Доступен" : "Нет связи"}</dd>
+      </div>
+      <div>
+        <dt>Среднее время за 24 часа</dt>
+        <dd>{avgMs == null ? "Нет данных" : number.format(avgMs / 1000) + " с"}</dd>
+      </div>
+      {cleanupPending != null && (provider === "comfyui" || cleanupPending > 0) && (
+        <div>
+          <dt>Ожидают очистки в ComfyUI</dt>
+          <dd>{number.format(cleanupPending)}</dd>
+        </div>
+      )}
+    </dl>
+  );
+}
+
+function CardProviderPicker({ settings, saving, saveSetting }) {
+  const { provider, providers = [] } = settings;
+  const [choice, choose] = useState(provider);
+  if (!providers.some((id) => id !== provider)) return null;
+  const next = providers.includes(choice) ? choice : provider;
+  return (
+    <div className="stack">
+      <label>
+        Сервис для новых заявок
+        <select value={next} disabled={saving} onChange={(event) => choose(event.target.value)}>
+          {!providers.includes(provider) && <option value={provider} disabled>{providerTitle(provider)}</option>}
+          {providers.map((id) => (
+            <option key={id} value={id}>
+              {providerTitle(id)} · {id === "comfyui" ? "удаление фона" : "замена одежды"}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="between">
+        <small>Новый сервис обработает только новые заявки. Уже принятые останутся у прежнего сервиса.</small>
+        <button type="button" disabled={saving || next === provider}
+          onClick={() => saveSetting("card-provider", { provider: next })}>Сменить сервис</button>
+      </div>
+    </div>
+  );
+}
+
+export function CardGenerationSettings({ api, onSessionExpired, closed }) {
   const [settings, showSettings] = useState(null);
   const [unavailable, setUnavailable] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
+  const codex = settings?.provider === "codex" || (settings && !settings.provider && settings.mode !== "portrait");
 
   useEffect(() => {
     if (saving) return;
@@ -67,12 +125,24 @@ export function CardGenerationSettings({ api, onSessionExpired }) {
               <dd>{settings.running} в работе · {settings.waiting} ждут</dd>
             </div>
           </dl>
-          {settings.adminEnabled && <a className="link" href={adminPreviewPath + "?door=6"}>Проверить генерацию в окошке №6</a>}
+          <CardProviderStatus settings={settings} />
+          {unavailable && <p role="status">Не удалось обновить состояние сервиса. Показаны последние данные.</p>}
+          <label className="check">
+            <input type="checkbox" checked={settings.paused === true} disabled={saving}
+              onChange={(event) => saveSetting("card-intake", { paused: event.target.checked })} />
+            Приостановить создание открыток для пользователей
+          </label>
+          <CardProviderPicker key={settings.provider} settings={settings} saving={saving} saveSetting={saveSetting} />
+          {closed ? <small>После эфира создание открыток закрыто, в том числе для проверки.</small>
+            : settings.adminEnabled && <a className="link" href={adminPreviewPath + "?door=6"}>Проверить генерацию в окошке №6</a>}
         </>
       ) : <p role="status">{unavailable ? "Не удалось получить состояние генерации." : "Проверяем состояние генерации…"}</p>}
+      {saving && <small role="status">Сохраняем настройку…</small>}
+      {saveError && <p role="alert">{saveError}</p>}
       <section className="stack cardProcessing" aria-labelledby="card-processing-title">
         <h3 id="card-processing-title">Обработка фото</h3>
-        {processingOptions.map(([key, title, hint]) => (
+        {settings?.mode === "portrait" && <p>ComfyUI убирает фон и сохраняет одежду. Оформление и надпись добавляет сайт.</p>}
+        {processingOptions.filter(([key]) => key !== "outpaint" || codex).map(([key, title, hint]) => (
           <label key={key} className="check cardProcessingOption">
             <input type="checkbox" checked={settings?.processing?.[key] === true} disabled={!settings?.processing || saving}
               aria-labelledby={"card-processing-" + key} aria-describedby={"card-processing-hint-" + key}
@@ -84,17 +154,12 @@ export function CardGenerationSettings({ api, onSessionExpired }) {
           </label>
         ))}
       </section>
-      {saving && <small role="status">Сохраняем настройку…</small>}
-      {saveError && <p role="alert">{saveError}</p>}
-      <section className="stack cardAccount" aria-labelledby="card-account-title">
-        <h3 id="card-account-title">ChatGPT для открыток</h3>
-        <label className="check">
-          <input type="checkbox" checked={settings?.paused === true} disabled={!settings || saving}
-            onChange={(event) => saveSetting("card-intake", { paused: event.target.checked })} />
-          Приостановить создание открыток для пользователей
-        </label>
-        <CardAccount api={api} onSessionExpired={onSessionExpired} />
-      </section>
+      {codex && (
+        <section className="stack cardAccount" aria-labelledby="card-account-title">
+          <h3 id="card-account-title">ChatGPT для открыток</h3>
+          <CardAccount api={api} onSessionExpired={onSessionExpired} />
+        </section>
+      )}
     </section>
   );
 }

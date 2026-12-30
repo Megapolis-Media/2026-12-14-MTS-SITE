@@ -72,6 +72,22 @@ for (let n = 1; n <= 12; n++) widths["img/dv2/d" + n + ".webp"] = n === 7 ? 408 
 const chars = (start, count) => Array.from({ length: count }, (_, n) => String.fromCharCode(start + n)).join("");
 const alphabet = chars(32, 95) + chars(0x410, 64) + "Ёё «»№—–…·“”’₽";
 
+// Keep repeated region names out of the bundle and group like values for gzip.
+// Restore the original row order exactly: participant profiles store city indices.
+function cityTableScript() {
+  const areas = [], names = [], areaIds = [], lat = [], lon = [];
+  for (const [name, region, district, latitude, longitude] of cities) {
+    let id = areas.findIndex(([r, d]) => r === region && d === district);
+    if (id === -1) id = areas.push([region, district]) - 1;
+    names.push(name);
+    areaIds.push(id);
+    lat.push(latitude);
+    lon.push(longitude);
+  }
+  const data = JSON.stringify([areas, names, areaIds, lat, lon]);
+  return `(([areas,names,ids,lat,lon])=>names.map((n,i)=>[n,...areas[ids[i]],lat[i],lon[i]]))(${data})`;
+}
+
 async function build() {
   fs.mkdirSync(path.join(output, "assets"), { recursive: true });
   for (const [key, { bytes, mime }] of Object.entries(files)) {
@@ -105,7 +121,7 @@ async function build() {
   const mapVote = es.buildSync({ entryPoints: ["map-votes.jsx"], bundle: true, format: "esm",
     jsxFactory: "h", jsxFragment: "Fragment", minify: true, write: false }).outputFiles[0].contents;
   const mapVoteUrl = asset("js", Buffer.from(mapVote), "text/javascript; charset=utf-8", false);
-  const js = "const ART=" + JSON.stringify(urls) + ",CITIES=" + JSON.stringify(cities) + ";\n" + bundle(moduleUrl, cardPhotoModule(), confettiUrl, mapVoteUrl)
+  const js = "const ART=" + JSON.stringify(urls) + ",CITIES=" + cityTableScript() + ";\n" + bundle(moduleUrl, cardPhotoModule(), confettiUrl, mapVoteUrl)
     + "\n/*! " + license.replaceAll("*/", "* /") + " */\n";
   const script = asset("js", Buffer.from(js), "text/javascript; charset=utf-8", true);
 

@@ -16,6 +16,7 @@ import { newPairDeck, validPairSolution } from "../pairs-game.mjs";
 import { newConfettiPlan, validConfettiSolution } from "../confetti-rules.mjs";
 import { newWarmPlan, validWarmSolution } from "../warm-rules.mjs";
 import { globePieceCount, legacyGlobePieceCount, newGlobeOrder, validGlobeSolution } from "../globe-rules.mjs";
+import { cardRoute, portraitReady } from "./card-providers.mjs";
 import { cardGenerationPath, cardGenerationImagePath, cardGenerationInput, reserveCardGeneration,
   cardGenerationStatus, cardGenerationImage, cardLimitResetAt, cardEntriesRemaining, cardPhotosRemaining, currentCardGeneration,
   cardGenerationForSave, admitParticipantCard, cardProcessingSettings, cardWindowOpen } from "./card-generation.mjs";
@@ -93,7 +94,7 @@ export async function participant(db, context) {
     const card = await get("SELECT id FROM entries WHERE id=? AND author=? AND kind='cards'", b.id, author);
     if (!card) return send({ ok: true });
     const job = await get(`SELECT provider_id FROM card_generation_jobs
-      WHERE card_entry=? AND author=? AND provider_id=id::text`, b.id, author);
+      WHERE card_entry=? AND author=? AND provider='codex' AND provider_id=id::text`, b.id, author);
     if (job) {
       check(context.deleteCardImage, "Не удалось удалить временный файл открытки. Попробуй ещё раз.", 503);
       await context.deleteCardImage(job.provider_id);
@@ -115,9 +116,11 @@ export async function participant(db, context) {
     check(path === cardGenerationPath, "Метод не поддерживается", 405);
     if (post && db.pg) await db.lock("admin-roles", true);
     const adminTest = db.pg && await hasAdminRole(get, member.email, initialAdmins);
-    const enabledFor = (settings) => db.pg && phaseAt(settings) !== 13 &&
-      (adminTest && context.cardGenerationAdminEnabled || cardWindowOpen(settings) && context.cardGenerationEnabled);
+    const enabledFor = (settings, route) => db.pg && phaseAt(settings) !== 13 &&
+      (adminTest && route.adminEnabled || cardWindowOpen(settings) && route.enabled);
     if (!post) {
+      const route = cardRoute(context.cardRoutes, config);
+      const online = route.provider !== "comfyui" || db.pg && await portraitReady(db);
       const paused = !adminTest && config.cardIntakePaused === true;
       const current = db.pg ? await currentCardGeneration(db, author, Boolean(adminTest)) : null;
       const reset = adminTest ? 0 : await cardLimitResetAt(db, author);
@@ -126,25 +129,35 @@ export async function participant(db, context) {
       const cards = adminTest && (await all(`SELECT id,data FROM entries
         WHERE author=? AND kind='cards' AND mime='image/jpeg' AND file IS NOT NULL ORDER BY id DESC`, author))
         .map(row => { const { created, hidden } = JSON.parse(row.data); return { id: row.id, created, hidden: Boolean(hidden) }; });
-      return send({ enabled: Boolean(enabledFor(config)) && !paused, photoOnly: context.cardPhotoOnly, paused, adminTest: Boolean(adminTest), remaining, current,
+      return send({ enabled: Boolean(enabledFor(config, route) && online) && !paused, mode: route.mode, provider: route.provider,
+        photoOnly: route.photoOnly, paused, adminTest: Boolean(adminTest), remaining, current,
         ...(cards ? { cards } : {}) });
     }
     await db.lock("author/" + author);
     const currentConfig = await admitParticipantCard(db, adminTest);
     if (!adminTest || phaseAt(currentConfig) === 13)
       check(cardWindowOpen(currentConfig), "Создание открыток сейчас закрыто", 409);
-    check(enabledFor(currentConfig), "Замена одежды пока недоступна", 503);
+    const route = cardRoute(context.cardRoutes, currentConfig);
+    const portrait = route.mode === "portrait";
+    // Older clients only support the single configured clothing service.
+    const legacy = b.provider === undefined && !portrait &&
+      !(context.cardRoutes.routes.has("codex") && context.cardRoutes.routes.has("ideogram"));
+    check(route.provider === context.uploadProvider && (legacy || b.provider === route.provider) &&
+      (b.mode ?? "clothing") === route.mode,
+      "Способ обработки изменился. Проверь настройки и подтверди отправку ещё раз.", 409);
+    check(enabledFor(currentConfig, route), "Обработка фото пока недоступна", 503);
+    if (portrait) check(b.mask === undefined, "Для портрета нужно одно фото без маски");
     await rate("card-generation/" + author, 6, 60000);
-    const source = cardGenerationInput(b, context.cardPhotoOnly);
+    const source = cardGenerationInput(b, route.photoOnly);
     check(!await get("SELECT 1 FROM blocks WHERE author=?", author), "Отправка материалов недоступна", 403);
     if (!adminTest) check(await cardEntriesRemaining(db, author) > 0, "Исчерпан лимит открыток", 429);
     const { bg = 0, tx = 0 } = b;
     check(Number.isInteger(bg) && bg >= 0 && bg < backgrounds.length &&
       Number.isInteger(tx) && tx >= 0 && tx < captions.length, "Выбери фон и текст открытки", 422);
     const { admission, ...job } = await reserveCardGeneration(db, {
-      author, source, limit: context.cardGenerationLimit, adminTest: Boolean(adminTest), requestId: b.requestId,
-      layout: { bg, tx, ...cardProcessingSettings(currentConfig.cardProcessing) },
-      retry: b.retry === true, capacity: context.capacity,
+      author, source, provider: route.provider, limit: route.limit, adminTest: Boolean(adminTest), requestId: b.requestId,
+      layout: { bg, tx, ...cardProcessingSettings(currentConfig.cardProcessing), ...(portrait && { outpaint: false }) },
+      retry: b.retry === true, capacity: portrait ? { slots: await portraitReady(db) ? 1 : 0 } : context.capacity,
     });
     if (job.queued) context.trackCard?.({ jobId: job.id, ...admission });
     return send(job, undefined, job.queued ? 202 : 200);
@@ -190,7 +203,7 @@ export async function participant(db, context) {
     return send({ totals: totals.map((row) => ({ ...row, count: Number(row.count) })) });
   }
   if (path === "/local/state") {
-    const { domains, allowed, ...visible } = config;
+    const { domains, allowed, cardProvider, ...visible } = config;
     const canParticipate = !accounts || Boolean(member);
     const chat = config.chat && canParticipate
       ? (await all(

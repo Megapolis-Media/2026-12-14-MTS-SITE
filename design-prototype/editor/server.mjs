@@ -20,6 +20,7 @@ import { applyMailDelivery, mailWebhookPath, readMailDelivery } from "./runtime/
 import { saveMailRequest } from "./runtime/mail-history.mjs";
 import { operationFor, operationId, stage } from "./runtime/operations.mjs";
 import { cardCodexUsage, cardGenerationPath, cardGenerationImagePath, cardRequestLimit, cardWindowOpen, checkCardIntake } from "./runtime/card-generation.mjs";
+import { cardRoute, configuredCardRoutes } from "./runtime/card-providers.mjs";
 import { cardAccountPath } from "./runtime/card-codex.mjs";
 import { adminPreviewPath, phaseAt, queues, siteDocuments, documentUrl, maxDocumentBytes } from "./shared.mjs";
 import { publicDelivery, withAdminPreview } from "./delivery.mjs";
@@ -73,7 +74,7 @@ function previewSocket(server, publicOrigin, authorizeAdmin) {
 
 export function editorServer(folder, { publicOrigin, sendParticipantMail,
   accounts = Boolean(sendParticipantMail), store, metrics, initialAdmins = new Set(), mailWebhookKey,
-  cardGenerationLimit = 0, cardGenerationEnabled = false, cardGenerationAdminEnabled = false, cardPhotoOnly = false, cardAccount, cardCapacity,
+  cardRoutes = configuredCardRoutes({}, false), cardAccount, cardCapacity,
   deleteCardImage } = {}) {
   if (publicOrigin) {
     const url = new URL(publicOrigin);
@@ -89,11 +90,13 @@ export function editorServer(folder, { publicOrigin, sendParticipantMail,
   });
   const checkCardUpload = (headers) => database.transaction(true, async ({ get }) => {
     const config = JSON.parse((await get("SELECT data FROM settings WHERE id=1")).data);
-    if (cardGenerationEnabled && cardWindowOpen(config) && config.cardIntakePaused !== true) return;
-    if ((cardGenerationEnabled || cardGenerationAdminEnabled) && await adminSession(get, headers, config)) return;
+    const route = cardRoute(cardRoutes, config);
+    if (route.enabled && cardWindowOpen(config) && config.cardIntakePaused !== true) return route.provider;
+    if ((route.enabled || route.adminEnabled) && phaseAt(config) !== 13 && await adminSession(get, headers, config))
+      return route.provider;
     checkCardIntake(config);
     check(cardWindowOpen(config), "Создание открыток сейчас закрыто", 409);
-    check(cardGenerationEnabled, "Замена одежды пока недоступна", 503);
+    check(route.enabled, "Обработка фото пока недоступна", 503);
   });
   const localSite = () => readFileSync(join(root, "../../RadioMTS-design.html"), "utf8")
     .replace(/<meta name="radio-reward-preview" content="[^"]*">/, "")
@@ -240,7 +243,7 @@ export function editorServer(folder, { publicOrigin, sendParticipantMail,
       const release = await admit(req);
       let releaseChat;
       try {
-        if (cardGenerationSubmit) await checkCardUpload(req.headers);
+        const uploadProvider = cardGenerationSubmit ? await checkCardUpload(req.headers) : null;
         if (!post && adminPreview) {
           check(await authorizeAdmin(req.headers), "Войдите на сайт с аккаунтом администратора", 401);
           return send(deliver?.adminPreview ?? withAdminPreview(localSite()), "text/html; charset=utf-8");
@@ -290,7 +293,7 @@ export function editorServer(folder, { publicOrigin, sendParticipantMail,
           }
           if (path === "/local/card-delete" && Number.isSafeInteger(b.id) && b.id > 0) cardId = b.id;
         }
-        const capacity = cardGenerationSubmit ? await cardCapacity?.() : null;
+        const capacity = uploadProvider === "codex" ? await cardCapacity?.() : null;
         const read = !post || ["/local/state", "/local/mail-status", "/local/account-link", "/local/telemetry"].includes(path);
         const result = await database.transaction(read, async (db) => {
           // A pause waits for earlier chat writes. Later ones must see the new mode.
@@ -298,7 +301,7 @@ export function editorServer(folder, { publicOrigin, sendParticipantMail,
           const config = JSON.parse(settings.data);
           const context = {
             settings, config, b, post, root, uploadDocument, publicOrigin, accounts, sendParticipantMail, metrics, initialAdmins,
-            cardGenerationLimit, cardGenerationEnabled, cardGenerationAdminEnabled, cardPhotoOnly, capacity, deleteCardImage,
+            cardRoutes, uploadProvider, capacity, deleteCardImage,
             path: post ? path : resource, query,
             key: req.headers["idempotency-key"], requestId, trace, queuedMail,
             trackCard: (details) => { queuedCard = details; },

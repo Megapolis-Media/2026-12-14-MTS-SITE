@@ -24,7 +24,9 @@ import { applyMailDelivery } from "./mail-webhook.mjs";
 import { parseDeliveryReport } from "./mail-delivery-report.mjs";
 import { participantMail } from "../participant-code-mail.mjs";
 import { moscowDay } from "../daily-report.mjs";
-import { cardGenerationPolicy, cardWindowOpen, packCardGeneration, processCardGenerations, reserveCardGeneration } from "./card-generation.mjs";
+import { configuredCardRoutes } from "./card-providers.mjs";
+import { testPortraitQueue } from "./portrait.integration.mjs";
+import { cardWindowOpen, packCardGeneration, processCardGenerations, reserveCardGeneration } from "./card-generation.mjs";
 
 const origin = "https://mts.test";
 const host = "mts.test";
@@ -104,7 +106,7 @@ test("SQLite → PostgreSQL, очередь, авторизация, публи�
   source.close();
   const sqlitePath = join(dir, "radio.sqlite");
   const { imported, version } = await migrate(owner, { appPassword, sqlitePath });
-  assert.equal(version, "011.sql");
+  assert.equal(version, "012.sql");
   assert.equal(imported.entries, 1);
   assert.equal(imported.map_votes, 1);
   await assert.rejects(migrate(owner, { appPassword, sqlitePath }));
@@ -131,12 +133,12 @@ test("SQLite → PostgreSQL, очередь, авторизация, публи�
     return { enabled: true, active: null, pending: action === "connect" ? { state: "starting" } : null };
   };
   const removedImages = [];
-  const policy = cardGenerationPolicy({
+  const cardRoutes = configuredCardRoutes({
+    MTS_PHOTO_ENABLED: "1",
     MTS_CARD_PROVIDER: "codex", MTS_CARD_GENERATION_ENABLED: "0", MTS_CARD_GENERATION_LIMIT: "0",
   }, true);
   const api = editorServer(null, { publicOrigin: origin, accounts: true, store, initialAdmins,
-    mailWebhookKey, metrics: deps.metrics, cardAccount, cardGenerationAdminEnabled: true, cardPhotoOnly: true,
-    cardGenerationLimit: policy.limit, cardGenerationEnabled: policy.enabled,
+    mailWebhookKey, metrics: deps.metrics, cardAccount, cardRoutes,
     deleteCardImage: async (jobId) => { removedImages.push(jobId); } });
   const port = await listen(api);
   cleanups.push(() => api.close());
@@ -144,6 +146,7 @@ test("SQLite → PostgreSQL, очередь, авторизация, публи�
   const originalAdmin = client(port, { radioMember: legacySession });
   assert.deepEqual(await originalAdmin.send("/admin/api/session"), { login: legacy.email });
   assert.deepEqual(await originalAdmin.send("/admin/api/card-generation"), {
+    providers: ["codex", "comfyui"], provider: "codex", mode: "clothing", healthy: null, avgMs: null, cleanupPending: 0,
     limit: null, remaining: null, reserved: 0, waiting: 0, running: 0, spent: 0, uncertain: 0, ready: 0, failed: 0,
     paused: false, enabled: Boolean(cardWindowOpen((await originalAdmin.state()).config)), adminEnabled: true,
     processing: { outpaint: true, autoCenter: false },
@@ -220,6 +223,10 @@ test("SQLite → PostgreSQL, очередь, авторизация, публи�
   const cardStats = await originalAdmin.send("/admin/api/card-generation");
   assert.equal(cardStats.spent, 0);
   assert.equal(cardStats.ready, 6);
+  await deps.forget("card-generation/" + legacyAuthor);
+  await testPortraitQueue({ store, admin: originalAdmin, guest, removedImages });
+  await deps.forget("card-generation/" + legacyAuthor);
+  t.diagnostic("Проверены приём портрета, смена провайдера, восстановление и повторное подтверждение очистки");
   const rollbackQueueTest = Error("rollback queue test");
   await assert.rejects(store.transaction(false, async (db) => {
     const source = packCardGeneration(photo, mask);

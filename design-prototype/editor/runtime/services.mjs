@@ -71,7 +71,7 @@ export async function connect(role, databaseUrl, redisUrl) {
     async close() { redis.disconnect(); await pool.end(); } };
 }
 
-function cardDiagnostics(pool, metrics, concurrency, bridge) {
+function cardDiagnostics(pool, metrics, concurrency, bridge, codexSlots = concurrency) {
   const queue = new Gauge({ name: "mts_card_queue_jobs", help: "Card jobs by queue state and audience",
     labelNames: ["state", "audience"], registers: [metrics.registry] });
   const oldest = new Gauge({ name: "mts_card_queue_oldest_seconds", help: "Age of oldest card job in state",
@@ -112,7 +112,7 @@ function cardDiagnostics(pool, metrics, concurrency, bridge) {
     if (!bridge) return;
     const reachable = Number.isInteger(capacity?.slots) && capacity.slots >= 0 && capacity.slots <= 30;
     metrics.set("card_bridge_up", Number(reachable));
-    metrics.set("card_effective_slots", reachable ? Math.min(capacity.slots, concurrency) : 0);
+    metrics.set("card_effective_slots", reachable ? Math.min(capacity.slots, codexSlots) : 0);
     for (const field of ["running", "memory_bytes", "memory_limit_bytes"]) {
       const value = reachable ? capacity[field] : null;
       metrics.set("card_bridge_" + field, Number.isSafeInteger(value) && value >= 0 ? value : NaN);
@@ -120,8 +120,8 @@ function cardDiagnostics(pool, metrics, concurrency, bridge) {
   };
 }
 
-export function diagnostics({ pool, redis, metrics }, role, { cardConcurrency, cardBridge } = {}) {
-  const updateCards = role === "card-worker" ? cardDiagnostics(pool, metrics, cardConcurrency, cardBridge) : null;
+export function diagnostics({ pool, redis, metrics }, role, { cardConcurrency, cardBridge, codexSlots } = {}) {
+  const updateCards = role === "card-worker" ? cardDiagnostics(pool, metrics, cardConcurrency, cardBridge, codexSlots) : null;
   return createServer(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     if (req.url === "/health/live") return res.end("ok");

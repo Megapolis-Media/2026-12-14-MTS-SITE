@@ -14,7 +14,8 @@ import { operationId } from "./operations.mjs";
 import { uniSenderJobId } from "./unisender.mjs";
 import { listUsers } from "./user-search.mjs";
 import { registrationStatistics } from "./company-statistics.mjs";
-import { cardGenerationStats, cardIntakeLock, cardLimitResetAt, cardProcessingSettings, cardWindowOpen } from "./card-generation.mjs";
+import { cardIntakeLock, cardLimitResetAt, cardProcessingSettings } from "./card-generation.mjs";
+import { portraitReady, providerSettings } from "./card-providers.mjs";
 
 export async function editor(db, context) {
   const { get, all, run, insert } = db;
@@ -38,16 +39,15 @@ export async function editor(db, context) {
     return send(await dailyReport(db, query.get("date") ?? ""));
   }
   if (!post && path === "/admin/api/card-generation") {
-    const paused = config.cardIntakePaused === true;
-    return send({ ...await cardGenerationStats(db, context.cardGenerationLimit),
-      paused, enabled: db.pg && context.cardGenerationEnabled && cardWindowOpen(config) && !paused,
-      adminEnabled: db.pg && context.cardGenerationAdminEnabled, processing: cardProcessingSettings(config.cardProcessing) });
+    return send(await providerSettings(db, context.cardRoutes, config));
   }
-  if (post && ["/admin/api/card-intake", "/admin/api/card-processing"].includes(path)) {
+  if (post && ["/admin/api/card-intake", "/admin/api/card-processing", "/admin/api/card-provider"].includes(path)) {
     await db.lock("admin-roles", true);
     check(await authenticate(), "Войдите на сайт с аккаунтом администратора", 401);
     const intake = path === "/admin/api/card-intake";
-    if (intake) check(typeof b.paused === "boolean", "Укажите состояние приёма заявок");
+    const switchProvider = path === "/admin/api/card-provider";
+    if (switchProvider) check(db.pg && context.cardRoutes.routes.has(b.provider), "Этот сервис обработки не настроен");
+    else if (intake) check(typeof b.paused === "boolean", "Укажите состояние приёма заявок");
     else {
       const updates = Object.entries(b);
       check(updates.length && updates.every(([name, value]) => ["outpaint", "autoCenter"].includes(name) &&
@@ -59,6 +59,15 @@ export async function editor(db, context) {
     await db.lock(cardIntakeLock);
     const { data } = await get("SELECT data FROM settings WHERE id=1" + db.forUpdate);
     const current = JSON.parse(data);
+    if (switchProvider) {
+      if (b.provider === "comfyui") check(await portraitReady(db), "Нет связи с ComfyUI. Проверьте подключение.", 503);
+      if (current.cardProvider !== b.provider) {
+        current.cardProvider = b.provider;
+        await run("UPDATE settings SET data=? WHERE id=1", JSON.stringify(current));
+        await audit("card-provider-" + b.provider);
+      }
+      return send(await providerSettings(db, context.cardRoutes, current));
+    }
     if (!intake) {
       const previous = cardProcessingSettings(current.cardProcessing);
       const processing = { ...previous, ...b };
@@ -74,7 +83,8 @@ export async function editor(db, context) {
       await run("UPDATE settings SET data=? WHERE id=1", JSON.stringify(current));
       await audit(b.paused ? "card-intake-pause" : "card-intake-resume");
     }
-    return send({ paused: b.paused, enabled: db.pg && context.cardGenerationEnabled && cardWindowOpen(current) && !b.paused });
+    const { enabled } = await providerSettings(db, context.cardRoutes, current);
+    return send({ paused: b.paused, enabled });
   }
   if (post && path === "/admin/api/user-reset-card-limit") {
     await db.lock("admin-roles");
@@ -378,7 +388,7 @@ export async function editor(db, context) {
       next = { ...latest, foreignCities: [...foreignCities, [name, country]] };
     } else {
       next = { ...configOf(b.config), chatMode: latest.chatMode ?? 0, final: latest.final === true, foreignCities, cardIntakePaused: latest.cardIntakePaused === true,
-        cardProcessing: cardProcessingSettings(latest.cardProcessing) };
+        cardProvider: latest.cardProvider, cardProcessing: cardProcessingSettings(latest.cardProcessing) };
     }
     const changed = await run("UPDATE settings SET rev=rev+1,data=? WHERE id=1 AND rev=?", JSON.stringify(next), current.rev);
     check(changed.changes, "Настройки уже изменились", 409);
