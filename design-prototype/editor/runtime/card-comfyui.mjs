@@ -54,7 +54,41 @@ async function validatePortrait(image, photo) {
   return { composed: true, image };
 }
 
-async function uploadBody(source) {
+// A finished postcard must not carry EXIF, comments, a second image or workflow data.
+async function validatePostcard(image) {
+  if (image.length < 16 || image.readUInt16BE(0) !== 0xffd8) throw invalid();
+  let pos = 2, ended = false;
+  while (pos < image.length) {
+    if (image[pos++] !== 0xff) throw invalid();
+    while (image[pos] === 0xff) pos++;
+    const marker = image[pos++];
+    if (marker === 0xd9) { ended = true; break; }
+    if (pos + 2 > image.length) throw invalid();
+    const length = image.readUInt16BE(pos);
+    if (length < 2 || pos + length > image.length) throw invalid();
+    if (marker === 0xe0) {
+      if (length !== 16 || image.toString("latin1", pos + 2, pos + 7) !== "JFIF\0") throw invalid();
+    } else if (![0xc0, 0xc2, 0xc4, 0xdb, 0xdd, 0xda].includes(marker)) throw invalid();
+    pos += length;
+    if (marker === 0xda) {
+      while (pos < image.length) {
+        pos = image.indexOf(0xff, pos);
+        if (pos < 0) throw invalid();
+        const code = image[pos + 1];
+        if (code !== 0 && !(code >= 0xd0 && code <= 0xd7)) break;
+        pos += 2;
+      }
+    }
+  }
+  if (!ended || pos !== image.length) throw invalid();
+  const decoder = sharp(image, { limitInputPixels: 900 * 1200, failOn: "warning" });
+  const meta = await decoder.metadata().catch(() => null);
+  if (meta?.format !== "jpeg" || meta.width !== 900 || meta.height !== 1200 || meta.channels !== 3) throw invalid();
+  await decoder.raw().toBuffer().catch(() => { throw invalid(); });
+  return { composed: true, image };
+}
+
+async function uploadBody(source, layout) {
   try {
     if (source?.mask != null) throw invalid();
     dimensions(source?.photo);
@@ -63,13 +97,25 @@ async function uploadBody(source) {
     throw generationError("provider_rejected");
   }
   const body = new FormData();
-  body.set("mode", "portrait");
+  if (layout?.mode === "postcard") {
+    if (![layout.bg, layout.tx].every(n => Number.isInteger(n) && n >= 0 && n <= 2) ||
+        typeof layout.outpaint !== "boolean" || typeof layout.autoCenter !== "boolean") throw generationError("provider_rejected");
+    body.set("mode", "postcard");
+    body.set("template", "mts-2027-v1");
+    body.set("bg", String(layout.bg));
+    body.set("tx", String(layout.tx));
+    body.set("outpaint", layout.outpaint ? "1" : "0");
+    body.set("autoCenter", layout.autoCenter ? "1" : "0");
+  } else {
+    // Legacy requests, queued before the postcard rollout, retain their original contract.
+    body.set("mode", "portrait");
+  }
   body.set("photo", new Blob([source.photo], { type: "image/png" }), "photo.png");
   return body;
 }
 
 async function read(response, type, limit) {
-  const tooLarge = () => type === "image/png" ? generationError("result_too_large") : invalid();
+  const tooLarge = () => type.startsWith("image/") ? generationError("result_too_large") : invalid();
   const length = response.headers.get("content-length");
   try {
     if (!response.body || response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== type) {
@@ -119,7 +165,7 @@ export function createComfyProvider({ baseUrl, token, request = fetch, now = Dat
   async function health(signal) {
     if (now() < nextHealthAt) return false;
     try {
-      const response = await call("/health", "GET", signal, 3000);
+      const response = await call("/v1/health/postcard", "GET", signal, 3000);
       if (response.status === 200) {
         const status = await json(response);
         return status?.ok === true && Object.keys(status).length === 1;
@@ -142,8 +188,10 @@ export function createComfyProvider({ baseUrl, token, request = fetch, now = Dat
   }
 
   async function render(source, { jobId, providerId, startedAt = now(), accepted = false, record,
-    reconcile = false, signal, report }) {
+    reconcile = false, signal, report, layout }) {
     if (!uuid.test(jobId) || (providerId != null && providerId !== jobId)) throw unknown();
+    if (layout?.mode != null && !["postcard", "portrait"].includes(layout.mode)) throw generationError("provider_rejected");
+    const postcard = layout?.mode === "postcard";
     const path = "/v1/jobs/" + jobId;
     const start = now();
     const end = reconcile ? start + 15000 : Math.min(start, Number(startedAt)) + 300000;
@@ -155,7 +203,7 @@ export function createComfyProvider({ baseUrl, token, request = fetch, now = Dat
     let body;
     let delay = 2000;
     while (!stop.aborted && now() < end) {
-      if (step === "submit") body ??= await uploadBody(source);
+      if (step === "submit") body ??= await uploadBody(source, layout);
       if (stop.aborted || now() >= end) throw unknown();
       const requestStart = now();
       let response = await call(step === "result" ? path + "/result" : path,
@@ -177,8 +225,8 @@ export function createComfyProvider({ baseUrl, token, request = fetch, now = Dat
       let rejected;
       if (ok && step === "result") {
         try {
-          const image = await read(response, "image/png", cardFileLimit);
-          const result = await validatePortrait(image, source.photo);
+          const image = await read(response, postcard ? "image/jpeg" : "image/png", cardFileLimit);
+          const result = postcard ? await validatePostcard(image) : await validatePortrait(image, source.photo);
           if (stop.aborted || now() >= end) throw unknown();
           return result;
         } catch (error) {

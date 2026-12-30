@@ -48,7 +48,9 @@ async function response(url, signal, data, interactionId) {
 
 export async function cardAccess(signal) {
   const state = await response(path, signal).then((result) => result.json());
-  if (state.mode === "portrait") {
+  if (state.mode === "postcard") {
+    state.photoHint = "Выбери портрет, фон и надпись. Получишь готовую открытку с рамкой и выбранным текстом. JPEG или PNG до 10 МБ";
+  } else if (state.mode === "portrait") {
     state.photoHint = "Выбери портрет. Мы уберём фон и сохраним твою одежду. JPEG или PNG до 10 МБ";
   }
   if (state.cards) {
@@ -111,7 +113,7 @@ function duration(ms) {
 
 export async function generateCardPhoto({ url, bg, tx, signal, interactionId, resume, photoOnly, mode, provider, update }) {
   let job = resume;
-  const original = mode === "portrait" || photoOnly;
+  const original = mode === "portrait" || mode === "postcard" || photoOnly;
   if (!job) {
     update(original ? "Подготавливаем фото…" : "Выделяем одежду и фон на фото…");
     const preparation = startInteraction(original ? "card_prepare" : "card_mask", interactionId);
@@ -128,12 +130,14 @@ export async function generateCardPhoto({ url, bg, tx, signal, interactionId, re
     job = await submitCardPhoto({ ...prepared, mode, provider }, bg, tx, signal, interactionId, update);
   }
   // A resumed job retains its original mode even after the administrator switches providers.
-  const portrait = (job.mode ?? mode) === "portrait";
+  const jobMode = job.mode ?? mode;
   job = await waitForCardPhoto(job, (current) => update(current.state === "queued"
     ? "Место в очереди: " + current.position : current.reason === "provider_unknown" ? "Проверяем результат обработки…"
-      : portrait ? "Убираем фон на фото…" : "Меняем одежду на фото…"), signal);
+      : jobMode === "postcard" ? "Создаём открытку с рамкой и надписью…"
+      : jobMode === "portrait" ? "Убираем фон на фото…" : "Меняем одежду на фото…"), signal);
   const timing = "В очереди " + duration(job.waitMs) + " · Обработка " + duration(job.generationMs);
-  if (job.cardId) return { job, timing };
+  // Complete postcards are saved directly from the server's generated JPEG.
+  if (job.cardId || job.mode === "postcard") return { job, timing };
   update("Собираем открытку…");
   const query = "?job=" + encodeURIComponent(job.id);
   try {

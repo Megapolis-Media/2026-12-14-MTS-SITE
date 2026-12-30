@@ -19,7 +19,7 @@ import { globePieceCount, legacyGlobePieceCount, newGlobeOrder, validGlobeSoluti
 import { cardRoute, portraitReady } from "./card-providers.mjs";
 import { cardGenerationPath, cardGenerationImagePath, cardGenerationInput, reserveCardGeneration,
   cardGenerationStatus, cardGenerationImage, cardLimitResetAt, cardEntriesRemaining, cardPhotosRemaining, currentCardGeneration,
-  cardGenerationForSave, admitParticipantCard, cardProcessingSettings, cardWindowOpen } from "./card-generation.mjs";
+  cardGenerationForSave, admitParticipantCard, adminCardWindowOpen, cardProcessingSettings, cardWindowOpen } from "./card-generation.mjs";
 
 export async function participant(db, context) {
   const { get, all, run, insert, rate } = db;
@@ -110,14 +110,17 @@ export async function participant(db, context) {
     check(member?.verified, "Войди по рабочей почте, чтобы создать открытку", 401);
     if (!post && (context.query.has("job") || path === cardGenerationImagePath)) {
       const job = context.query.get("job");
-      if (path === cardGenerationImagePath) return send(await cardGenerationImage(db, author, job), "image/png");
+      if (path === cardGenerationImagePath) {
+        const { result, postcard } = await cardGenerationImage(db, author, job);
+        return send(result, postcard ? "image/jpeg" : "image/png");
+      }
       return send(await cardGenerationStatus(db, author, job));
     }
     check(path === cardGenerationPath, "Метод не поддерживается", 405);
     if (post && db.pg) await db.lock("admin-roles", true);
     const adminTest = db.pg && await hasAdminRole(get, member.email, initialAdmins);
-    const enabledFor = (settings, route) => db.pg && phaseAt(settings) !== 13 &&
-      (adminTest && route.adminEnabled || cardWindowOpen(settings) && route.enabled);
+    const enabledFor = (settings, route) => db.pg &&
+      (adminTest && route.adminEnabled && adminCardWindowOpen(settings) || cardWindowOpen(settings) && route.enabled);
     if (!post) {
       const route = cardRoute(context.cardRoutes, config);
       const online = route.provider !== "comfyui" || db.pg && await portraitReady(db);
@@ -135,18 +138,18 @@ export async function participant(db, context) {
     }
     await db.lock("author/" + author);
     const currentConfig = await admitParticipantCard(db, adminTest);
-    if (!adminTest || phaseAt(currentConfig) === 13)
+    if (!adminTest || !adminCardWindowOpen(currentConfig))
       check(cardWindowOpen(currentConfig), "Создание открыток сейчас закрыто", 409);
     const route = cardRoute(context.cardRoutes, currentConfig);
-    const portrait = route.mode === "portrait";
+    const comfy = route.provider === "comfyui";
     // Older clients only support the single configured clothing service.
-    const legacy = b.provider === undefined && !portrait &&
+    const legacy = b.provider === undefined && !comfy &&
       !(context.cardRoutes.routes.has("codex") && context.cardRoutes.routes.has("ideogram"));
     check(route.provider === context.uploadProvider && (legacy || b.provider === route.provider) &&
       (b.mode ?? "clothing") === route.mode,
       "Способ обработки изменился. Проверь настройки и подтверди отправку ещё раз.", 409);
     check(enabledFor(currentConfig, route), "Обработка фото пока недоступна", 503);
-    if (portrait) check(b.mask === undefined, "Для портрета нужно одно фото без маски");
+    if (comfy) check(b.mask === undefined, "Для ComfyUI нужно одно фото без маски");
     await rate("card-generation/" + author, 6, 60000);
     const source = cardGenerationInput(b, route.photoOnly);
     check(!await get("SELECT 1 FROM blocks WHERE author=?", author), "Отправка материалов недоступна", 403);
@@ -156,8 +159,8 @@ export async function participant(db, context) {
       Number.isInteger(tx) && tx >= 0 && tx < captions.length, "Выбери фон и текст открытки", 422);
     const { admission, ...job } = await reserveCardGeneration(db, {
       author, source, provider: route.provider, limit: route.limit, adminTest: Boolean(adminTest), requestId: b.requestId,
-      layout: { bg, tx, ...cardProcessingSettings(currentConfig.cardProcessing), ...(portrait && { outpaint: false }) },
-      retry: b.retry === true, capacity: portrait ? { slots: await portraitReady(db) ? 1 : 0 } : context.capacity,
+      layout: { bg, tx, ...cardProcessingSettings(currentConfig.cardProcessing), ...(comfy && { mode: "postcard" }) },
+      retry: b.retry === true, capacity: comfy ? { slots: await portraitReady(db) ? 1 : 0 } : context.capacity,
     });
     if (job.queued) context.trackCard?.({ jobId: job.id, ...admission });
     return send(job, undefined, job.queued ? 202 : 200);
@@ -203,7 +206,7 @@ export async function participant(db, context) {
     return send({ totals: totals.map((row) => ({ ...row, count: Number(row.count) })) });
   }
   if (path === "/local/state") {
-    const { domains, allowed, cardProvider, ...visible } = config;
+    const { domains, allowed, cardProvider, cardAdminAfterLive, ...visible } = config;
     const canParticipate = !accounts || Boolean(member);
     const chat = config.chat && canParticipate
       ? (await all(
@@ -488,9 +491,10 @@ export async function participant(db, context) {
     name: member ? member.first + " " + member.last : string(b.name, 150, 1),
     city: member ? currentProfile.cityName : string(b.city, 150, 1),
     created: Date.now(),
-    text: string(b.text, kind === "answers" ? 40 : kind === "chat" ? 300 : 3000, kind === "greetings" ? 0 : 1),
+    text: generation?.postcard ? captions[generation.layout.tx]
+      : string(b.text, kind === "answers" ? 40 : kind === "chat" ? 300 : 3000, kind === "greetings" ? 0 : 1),
     status: kind === "chat" ? "approved" : "pending",
-    ...mediaOf(kind, b.media),
+    ...(generation?.postcard ? { file: generation.postcard, mime: "image/jpeg" } : mediaOf(kind, b.media)),
   };
   const mine = ["chat", "air", "greetings", "cards"].includes(kind) ? [] : (await all(
     "SELECT id,kind,author,status,data,rev FROM entries WHERE kind=? AND author=?" + db.forUpdate,

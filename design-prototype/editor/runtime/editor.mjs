@@ -41,12 +41,15 @@ export async function editor(db, context) {
   if (!post && path === "/admin/api/card-generation") {
     return send(await providerSettings(db, context.cardRoutes, config));
   }
-  if (post && ["/admin/api/card-intake", "/admin/api/card-processing", "/admin/api/card-provider"].includes(path)) {
+  if (post && ["/admin/api/card-intake", "/admin/api/card-processing", "/admin/api/card-provider", "/admin/api/card-admin-generation"].includes(path)) {
     await db.lock("admin-roles", true);
     check(await authenticate(), "Войдите на сайт с аккаунтом администратора", 401);
     const intake = path === "/admin/api/card-intake";
     const switchProvider = path === "/admin/api/card-provider";
-    if (switchProvider) check(db.pg && context.cardRoutes.routes.has(b.provider), "Этот сервис обработки не настроен");
+    const adminGeneration = path === "/admin/api/card-admin-generation";
+    if (adminGeneration) check(db.pg && typeof b.enabled === "boolean" && Object.keys(b).length === 1,
+      "Укажите разрешение генерации для администраторов");
+    else if (switchProvider) check(db.pg && context.cardRoutes.routes.has(b.provider), "Этот сервис обработки не настроен");
     else if (intake) check(typeof b.paused === "boolean", "Укажите состояние приёма заявок");
     else {
       const updates = Object.entries(b);
@@ -59,6 +62,14 @@ export async function editor(db, context) {
     await db.lock(cardIntakeLock);
     const { data } = await get("SELECT data FROM settings WHERE id=1" + db.forUpdate);
     const current = JSON.parse(data);
+    if (adminGeneration) {
+      if ((current.cardAdminAfterLive === true) !== b.enabled) {
+        current.cardAdminAfterLive = b.enabled;
+        await run("UPDATE settings SET data=? WHERE id=1", JSON.stringify(current));
+        await audit(b.enabled ? "card-admin-generation-on" : "card-admin-generation-off");
+      }
+      return send(await providerSettings(db, context.cardRoutes, current));
+    }
     if (switchProvider) {
       if (b.provider === "comfyui") check(await portraitReady(db), "Нет связи с ComfyUI. Проверьте подключение.", 503);
       if (current.cardProvider !== b.provider) {
@@ -388,6 +399,7 @@ export async function editor(db, context) {
       next = { ...latest, foreignCities: [...foreignCities, [name, country]] };
     } else {
       next = { ...configOf(b.config), chatMode: latest.chatMode ?? 0, final: latest.final === true, foreignCities, cardIntakePaused: latest.cardIntakePaused === true,
+        cardAdminAfterLive: latest.cardAdminAfterLive === true,
         cardProvider: latest.cardProvider, cardProcessing: cardProcessingSettings(latest.cardProcessing) };
     }
     const changed = await run("UPDATE settings SET rev=rev+1,data=? WHERE id=1 AND rev=?", JSON.stringify(next), current.rev);
