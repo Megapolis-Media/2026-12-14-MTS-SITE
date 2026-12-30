@@ -10,6 +10,10 @@ const pending = (job) => job.state === "queued" || job.state === "processing";
 const failure = {
   expired: "Срок хранения фото истёк. Загрузи фото ещё раз.",
   provider_busy: "Сервис обработки занят. Попробуй чуть позже.",
+  provider_down: "Сервис обработки фото временно недоступен. Попробуй позже.",
+  provider_unknown: "Пока не удалось подтвердить результат. Проверь статус позже, чтобы не отправить фото повторно.",
+  no_foreground: "Не удалось отделить человека от фона. Выбери другой снимок, где человека хорошо видно.",
+  result_too_large: "После обработки снимок оказался слишком большим. Выбери фото меньшего размера.",
   provider_timeout: "Обработка заняла слишком много времени. Проверь статус чуть позже.",
   account_required: "Сервис обработки фото ещё не подключён.",
   insufficient_funds: "Лимит сервиса обработки закончился.",
@@ -34,6 +38,7 @@ async function response(url, signal, data, interactionId) {
     throw Object.assign(requestError(body?.error || "Обработка фото временно недоступна.", result), {
       status: result.status,
       temporary: result.status >= 500,
+      refresh: result.status === 409,
       busy: result.status === 503 && body?.code === "ADMISSION_BUSY",
       retryMs: 1000 * Math.min(15, Math.max(1, seconds)),
     });
@@ -43,6 +48,9 @@ async function response(url, signal, data, interactionId) {
 
 export async function cardAccess(signal) {
   const state = await response(path, signal).then((result) => result.json());
+  if (state.mode === "portrait") {
+    state.photoHint = "Выбери портрет. Мы уберём фон и сохраним твою одежду. JPEG или PNG до 10 МБ";
+  }
   if (state.cards) {
     const visible = state.cards.filter(card => !card.hidden), hidden = state.cards.filter(card => card.hidden);
     const urls = cards => cards.map(({ id }) => "/local/media/" + id);
@@ -87,7 +95,10 @@ async function waitForCardPhoto(job, update, signal) {
       if (!error.temporary || ++failures >= 3) throw error;
     }
   }
-  if (job.state !== "ready") throw Error((failure[job.reason] || "Не удалось завершить обработку фото.") + " Номер задачи " + job.id);
+  if (job.state !== "ready") {
+    const message = (failure[job.reason] || "Не удалось завершить обработку фото.") + " Номер задачи " + job.id;
+    throw Object.assign(Error(message), { refresh: job.reason === "provider_unknown" || job.retryable === false });
+  }
   return job;
 }
 
@@ -98,14 +109,15 @@ function duration(ms) {
   return seconds < 60 ? seconds + " с" : Math.floor(seconds / 60) + " мин " + (seconds % 60) + " с";
 }
 
-export async function generateCardPhoto({ url, bg, tx, signal, interactionId, resume, photoOnly, update }) {
+export async function generateCardPhoto({ url, bg, tx, signal, interactionId, resume, photoOnly, mode, provider, update }) {
   let job = resume;
+  const original = mode === "portrait" || photoOnly;
   if (!job) {
-    update(photoOnly ? "Подготавливаем фото…" : "Выделяем одежду и фон на фото…");
-    const preparation = startInteraction(photoOnly ? "card_prepare" : "card_mask", interactionId);
+    update(original ? "Подготавливаем фото…" : "Выделяем одежду и фон на фото…");
+    const preparation = startInteraction(original ? "card_prepare" : "card_mask", interactionId);
     let prepared;
     try {
-      prepared = await (photoOnly ? prepareOriginalCardPhoto(url) : prepareCardPhoto(url));
+      prepared = await (original ? prepareOriginalCardPhoto(url) : prepareCardPhoto(url));
       preparation.finish();
     } catch (error) {
       preparation.finish("failed");
@@ -113,10 +125,13 @@ export async function generateCardPhoto({ url, bg, tx, signal, interactionId, re
     }
     signal.throwIfAborted();
     update("Отправляем фото в очередь…");
-    job = await submitCardPhoto(prepared, bg, tx, signal, interactionId, update);
+    job = await submitCardPhoto({ ...prepared, mode, provider }, bg, tx, signal, interactionId, update);
   }
+  // A resumed job retains its original mode even after the administrator switches providers.
+  const portrait = (job.mode ?? mode) === "portrait";
   job = await waitForCardPhoto(job, (current) => update(current.state === "queued"
-    ? "Место в очереди: " + current.position : "Меняем одежду на фото…"), signal);
+    ? "Место в очереди: " + current.position : current.reason === "provider_unknown" ? "Проверяем результат обработки…"
+      : portrait ? "Убираем фон на фото…" : "Меняем одежду на фото…"), signal);
   const timing = "В очереди " + duration(job.waitMs) + " · Обработка " + duration(job.generationMs);
   if (job.cardId) return { job, timing };
   update("Собираем открытку…");

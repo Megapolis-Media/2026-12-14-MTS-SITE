@@ -1,0 +1,38 @@
+# Optional Linux overlay. Apply with compose.yaml for the card-generation profile.
+# Keep PostgreSQL, Redis and the Codex control API reachable on the Docker network.
+services:
+  card-tailscale:
+    image: tailscale/tailscale:v1.106.6@sha256:b6f00ab1c0a8423591e587847c58ac21f64c043fc644a161a7f85791dbd94f45
+    profiles: [card-generation]
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    environment:
+      TS_HOSTNAME: ${MTS_CARD_TS_HOSTNAME:?Set a unique name for the card-worker node}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_AUTH_ONCE: "true"
+      TS_AUTHKEY: ${MTS_CARD_TS_AUTHKEY:-}
+      TS_USERSPACE: "false"
+      TS_ACCEPT_DNS: "false"
+      TS_EXTRA_ARGS: "--shields-up --accept-routes=false"
+    volumes: [card-ts-state:/var/lib/tailscale]
+    extra_hosts:
+      - "${MTS_PHOTO_HOST:?Set the API MagicDNS name}=${MTS_PHOTO_IPV4:?Set the API Tailscale IPv4}"
+    networks:
+      private:
+        aliases: [card-worker]
+      outbound: {}
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+  card-worker:
+    networks: !reset []
+    network_mode: service:card-tailscale
+    depends_on:
+      card-tailscale:
+        condition: service_started
+        restart: true
+    environment:
+      MTS_PHOTO_BASE_URL: https://${MTS_PHOTO_HOST:?Set the API MagicDNS name}:8443
+volumes:
+  card-ts-state: {}

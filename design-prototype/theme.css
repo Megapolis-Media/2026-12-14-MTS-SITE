@@ -1899,6 +1899,23 @@ dialog::-webkit-scrollbar {
   color: white;
   font: 500 13px/20px Text, Arial, sans-serif;
 }
+.winnerPrize {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 10px;
+  border-radius: 12px;
+  background: var(--soft);
+  color: var(--ink);
+  font: 500 13px/20px Text, Arial, sans-serif;
+}
+.winnerPrize svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--red);
+}
 .storyWinners .storyCard .spread { justify-content: flex-end; }
 .storyLikeCount { color: var(--error-ink); cursor: default; }
 .quizProgress {

@@ -31,7 +31,7 @@ import { topics, quizResults, forecastStations, jingle } from "../content.js";
 import { AnswerPanel } from "./answer-panel";
 import { MailPanel } from "./mail-panel";
 import { Registrations } from "./registration-panel";
-import { CardGenerationSettings } from "./card-account";
+import { CardGenerationSettings, CardProviderStatus } from "./card-account";
 import { command, watch, rankStories } from "./stream";
 import { dailyColumns, moscowDay } from "./daily-report.mjs";
 const sidebarSections = ["tracks", "stories", "chat", "users", "stats", "settings"];
@@ -1299,7 +1299,9 @@ function CardGenerationStats({ onSessionExpired }) {
       {!stats && !stale && <p className="hint" role="status">Загружаем данные…</p>}
       {stats && (
         <>
-          <p className="hint">{stats.enabled ? "Приём заявок включён." : "Приём заявок на замену одежды выключен."}</p>
+          <p className="hint">{stats.paused ? "Приём заявок приостановлен." :
+            stats.enabled ? "Приём заявок включён." : "Приём заявок выключен."}</p>
+          <CardProviderStatus settings={stats} />
           <div className="numbers generationNumbers">
             {[
               [stats.limit ? stats.remaining : "—", "Осталось генераций"],
@@ -1534,7 +1536,7 @@ function Settings({ data, mutate, busy, toast, onSessionExpired }) {
           }}>{data.config.final ? "Окошко №12 открыто" : "Открыть окошко №12"}</button>
         </div>
       </section>
-      <CardGenerationSettings api={api} onSessionExpired={onSessionExpired} />
+      <CardGenerationSettings api={api} onSessionExpired={onSessionExpired} closed={phaseAt(data.config) === 13} />
       <section className="paper stack">
         <h2>Документы акции</h2>
         <p>Загрузите отдельный PDF для каждого документа. После публикации файлы открываются из формы входа и подвала сайта. Максимальный размер файла — 10 МБ.</p>

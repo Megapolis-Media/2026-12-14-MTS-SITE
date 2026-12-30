@@ -40,6 +40,7 @@ import {
   Clock,
   Check,
   CheckCircle2,
+  Gift,
   LoaderCircle,
   Expand,
 } from "lucide-react";
@@ -52,6 +53,7 @@ import {
   forecastStations,
   predictions,
   topics,
+  storyPrizes,
   jingle,
   backgrounds,
   captions,
@@ -408,7 +410,7 @@ function App() {
       if (ai) {
         const { generateCardPhoto } = await cardFlow();
         const result = await generateCardPhoto({
-          url: objectUrl || photo, bg, tx, signal, interactionId: generation.id, resume: ai.resume, photoOnly: ai.photoOnly,
+          url: objectUrl || photo, bg, tx, signal, interactionId: generation.id, resume: ai.resume, photoOnly: ai.photoOnly, mode: ai.mode, provider: ai.provider,
           update: (job) => { if (token === session.current && !signal.aborted) patch({ job }); },
         });
         job = result.job;
@@ -455,7 +457,7 @@ function App() {
       generation.finish("failed");
       measurement.finish("failed");
       const message = error.message || "Не удалось создать открытку. Попробуй ещё раз.";
-      patch({ job: "Ошибка", jobMessage: message });
+      patch({ job: "Ошибка", jobMessage: message, checkJob: error.refresh || error.temporary });
       setJobError(false);
       notify(message);
     } finally {
@@ -753,7 +755,7 @@ function Calendar({ hideHeading = false }) {
     swiped = ref(false),
     tm = ref();
   effect(() => () => clearTimeout(tm.current), []);
-  const previewOnly = (n) => s.user.verified && s.user.admin && (!available(n) || (closed(n) && !(n >= 8 && s.done.includes(n)) && !(n === 4 && after)));
+  const previewOnly = (n) => s.user.verified && s.user.admin && (!available(n) || (closed(n) && !(n >= 8 && s.done.includes(n)) && !([4, 6].includes(n) && after)));
   function open(n) {
     if (active) return;
     if (previewOnly(n)) {
@@ -1363,7 +1365,7 @@ function Modal({ id }) {
               </p>
               <Btn onClick={home}>К календарю</Btn>
             </div>
-          ) : after && [1, 3, 5, 6].includes(id) && !s.done.includes(id) ? (
+          ) : after && [1, 3, 5].includes(id) && !s.done.includes(id) ? (
             <div className="stack">
               <h3>Приём завершён</h3>
               <p>Эфир закончился. Сохранённые результаты доступны в профиле.</p>
@@ -2439,9 +2441,16 @@ function Stories() {
     document.querySelector("dialog").scrollTop = 0;
   }
   function renderStory({ id, author, story, category, likes, liked }, rank) {
+    const prize = rank ? storyPrizes[category]?.[rank - 1] : null;
     return (
       <div className="box storyCard" key={id}>
-        {rank ? <div className="winnerByline"><span className="winnerRank">{rank} место</span><strong>{author}</strong></div> : category && <small>{category}</small>}
+        {rank ? (
+          <div className="winnerByline">
+            <span className="winnerRank">{rank} место</span>
+            <strong>{author}</strong>
+            {prize && <span className="winnerPrize"><Gift aria-hidden="true" />{prize}</span>}
+          </div>
+        ) : category && <small>{category}</small>}
         <p>{story}</p>
         <div className="spread">
           {!rank && <small>{author}</small>}
@@ -2811,7 +2820,7 @@ function Cards() {
   const unavailable = connected && access && !access.enabled;
   const result = s.cardPreview || (total > count ? s.cards[0] : null);
   effect(() => {
-    if (!connected) return;
+    if (!connected || after) return;
     const controller = new AbortController();
     setAccessError("");
     cardFlow().then(({ cardAccess }) => cardAccess(controller.signal)).then((value) => {
@@ -2822,7 +2831,7 @@ function Cards() {
         patch(value.gallery);
       }
       const current = value.current;
-      if (current && !s.job && s.cardViewedJob !== current.id) {
+      if (current && (!s.job || s.job === "Ошибка") && s.cardViewedJob !== current.id) {
         const { bg = 0, tx = 0 } = current.layout ?? {};
         background(bg);
         title(tx);
@@ -2832,7 +2841,7 @@ function Cards() {
       if (!controller.signal.aborted) setAccessError(failure.message);
     });
     return () => controller.abort();
-  }, [connected, s.user?.email, s.cardLimitReset, accessRevision, intakePaused]);
+  }, [connected, after, s.user?.email, s.cardLimitReset, accessRevision, intakePaused]);
   effect(() => () => { loadVersion.current++; }, []);
   effect(() => () => {
     if (photo.startsWith("blob:")) URL.revokeObjectURL(photo);
@@ -2870,10 +2879,10 @@ function Cards() {
     }
   }
   function make() {
-    if (paused || (connected && !access?.enabled)) return;
+    if (after || paused || accessError || (connected && !access?.enabled)) return;
     if (!photo) return error("Добавь фотографию");
     if (!yes) return error("Подтверди использование фото в макете");
-    create(selectedFile.current || photo, bg, tx, jobError, connected ? { photoOnly: access.photoOnly } : null);
+    create(selectedFile.current || photo, bg, tx, jobError, connected ? access : null);
     document.querySelector("dialog").scrollTop = 0;
   }
   function closeResult() {
@@ -2885,6 +2894,12 @@ function Cards() {
     patch({ cardPreview: null, cardTiming: null });
     reloadAccess((n) => n + 1);
   }
+  if (after) return (
+    <div className="stack">
+      <p role="status">Создание открыток завершено</p>
+      {total > 0 && <Gallery embedded allowHidden />}
+    </div>
+  );
   if (s.job && !fail)
     return (
       <div className="stack center">
@@ -2920,10 +2935,8 @@ function Cards() {
     <div className="stack">
       {testing && <small>Тестовая генерация</small>}
       {total > 0 && <Gallery embedded allowHidden />}
-      {paused ? pauseNotice : !staff && !checking && (remaining <= 0 || after) ? (
-        <p>
-          {after ? "Создание открыток завершено." : "Лимит пяти фото исчерпан."}
-        </p>
+      {paused ? pauseNotice : !staff && !checking && remaining <= 0 ? (
+        <p>Лимит пяти фото исчерпан.</p>
       ) : unavailable ? (
         <div className="stack">
           <p role="status">Обработка фото временно недоступна. Попробуй немного позже.</p>
@@ -2934,7 +2947,9 @@ function Cards() {
           {fail && (
             <div className="box stack">
               <ErrorText text={s.jobMessage} />
-              {photo ? (
+              {s.checkJob ? (
+                <Btn onClick={() => { patch({ job: null }); setAccess(null); agree(false); reloadAccess((n) => n + 1); }}>Проверить ещё раз</Btn>
+              ) : photo ? (
                 <Btn onClick={make}>Повторить</Btn>
               ) : (
                 <Btn onClick={() => patch({ job: null })}>Выбрать новое фото</Btn>
@@ -2963,7 +2978,7 @@ function Cards() {
             {photo ? <img src={photo} alt="Превью" /> : <Camera />}
             <div>
               <b>{photo ? "Заменить фото" : "Загрузить фото"}</b>
-              <p>Один человек или компания до 7 человек. JPEG или PNG до 10 МБ</p>
+              <p>{access?.photoHint || "Один человек или компания до 7 человек. JPEG или PNG до 10 МБ"}</p>
             </div>
           </button>
           {staff && (
@@ -3013,7 +3028,7 @@ function Cards() {
           {checking && <small role="status">Проверяем доступность обработки…</small>}
           {accessError && <div className="stack"><ErrorText text={accessError} />
             <Btn soft onClick={() => reloadAccess((n) => n + 1)}>Проверить ещё раз</Btn></div>}
-          <Btn disabled={!photo || !yes || checking || Boolean(accessError)} onClick={make}>
+          <Btn disabled={!photo || !yes || checking || Boolean(accessError) || (fail && s.checkJob)} onClick={make}>
             Сделать открытку
           </Btn>
           {!testing && <small>Осталось {remaining} из 5</small>}

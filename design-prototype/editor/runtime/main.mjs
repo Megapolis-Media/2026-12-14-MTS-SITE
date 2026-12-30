@@ -8,7 +8,9 @@ import { createMailSender, startWorker, maintain } from "./mail.mjs";
 import { startDeliveryReports } from "./mail-delivery-report.mjs";
 import { connect, diagnostics } from "./services.mjs";
 import { configuredAdmins } from "./auth.mjs";
-import { defaultCardConcurrency, cardGenerationPolicy, pruneCardGenerations, reportCardCleanup, startCardGenerationWorker } from "./card-generation.mjs";
+import { defaultCardConcurrency, pruneCardGenerations, reportCardCleanup, startCardGenerationWorker } from "./card-generation.mjs";
+import { configuredCardRoutes, startPortraitMaintenance } from "./card-providers.mjs";
+import { createComfyProvider } from "./card-comfyui.mjs";
 import { createIdeogramRenderer } from "./ideogram.mjs";
 import { cardAccountServer, codexConcurrency, createCardAccountClient, createCardCapacityClient,
   createCardCodexBridge, createCardImageDeleteClient } from "./card-codex.mjs";
@@ -32,10 +34,11 @@ async function start() {
     throw Error("Укажите MTS_ADMIN_EMAILS для единого входа администраторов");
   const key = env.MTS_MAIL_KEY;
   if (accounts && ["api", "worker"].includes(role) && !/^[0-9a-f]{64}$/i.test(key ?? "")) throw Error("Проверьте ключ очереди");
-  const cardPolicy = cardGenerationPolicy(env, accounts);
-  const codexProvider = env.MTS_CARD_PROVIDER === "codex";
+  const cardRoutes = configuredCardRoutes(env, accounts);
+  const codexProvider = cardRoutes.routes.has("codex");
   const cardBridge = role === "card-worker" && codexProvider ? createCardCodexBridge(env.MTS_CARD_CODEX_BRIDGE_KEY) : null;
-  const cardConcurrency = cardBridge ? codexConcurrency(env.MTS_CARD_CODEX_CONCURRENCY) : defaultCardConcurrency;
+  const codexSlots = cardBridge ? codexConcurrency(env.MTS_CARD_CODEX_CONCURRENCY) : 0;
+  let cardConcurrency = 0;
   const cardAccount = role === "api" && codexProvider ? createCardAccountClient(env.MTS_CARD_CODEX_CONTROL_KEY) : null;
   const deps = await connect(role, env.MTS_DATABASE_URL, env.MTS_REDIS_URL);
   const store = postgresStore({ ...deps, key });
@@ -47,23 +50,34 @@ async function start() {
       cardAccount,
       cardCapacity: codexProvider ? createCardCapacityClient(env.MTS_CARD_CODEX_CONTROL_KEY) : null,
       deleteCardImage: codexProvider ? createCardImageDeleteClient(env.MTS_CARD_CODEX_CONTROL_KEY) : null,
-      cardGenerationLimit: cardPolicy.limit, cardGenerationEnabled: cardPolicy.enabled,
-      cardGenerationAdminEnabled: accounts && codexProvider,
-      cardPhotoOnly: codexProvider,
+      cardRoutes,
     });
     service = { server, close: () => new Promise(resolve => server.close(resolve)) };
   } else if (role === "gateway") service = await startGateway({ ...deps, origin, accounts, initialAdmins });
   else if (role === "relay") service = await startRelay(deps);
   else if (role === "card-worker") {
-    const render = cardBridge?.render ?? createIdeogramRenderer(env.MTS_IDEOGRAM_API_KEY);
-    const worker = startCardGenerationWorker({ store, render, metrics: deps.metrics, concurrency: cardConcurrency });
+    const workers = [];
+    // Validate all configured credentials before leasing the first job.
+    const portrait = cardRoutes.routes.has("comfyui") ? createComfyProvider({
+      baseUrl: env.MTS_PHOTO_BASE_URL, token: env.MTS_PHOTO_TOKEN,
+    }) : null;
+    const ideogram = cardRoutes.routes.has("ideogram") ? createIdeogramRenderer(env.MTS_IDEOGRAM_API_KEY) : null;
     if (cardBridge) {
-      const control = cardAccountServer(cardBridge, env.MTS_CARD_CODEX_CONTROL_KEY, cardConcurrency);
+      const control = cardAccountServer(cardBridge, env.MTS_CARD_CODEX_CONTROL_KEY, codexSlots);
       await serve(control, 9092);
-      service = { async close() { await Promise.all([worker.close(), new Promise(resolve => control.close(resolve))]); } };
-    } else {
-      service = worker;
+      workers.push({ close: () => new Promise(resolve => control.close(resolve)) });
     }
+    const startProvider = (provider, render, concurrency) => {
+      cardConcurrency += concurrency;
+      workers.push(startCardGenerationWorker({ store, provider, render, metrics: deps.metrics, concurrency }));
+    };
+    if (cardBridge) startProvider("codex", cardBridge.render, codexSlots);
+    if (ideogram) startProvider("ideogram", ideogram, defaultCardConcurrency);
+    if (portrait) {
+      workers.push(startPortraitMaintenance(store, portrait, deps.metrics));
+      startProvider("comfyui", portrait.render, 1);
+    }
+    service = { close: () => Promise.all(workers.map(worker => worker.close())) };
   } else if (accounts) {
     const send = createMailSender(env.MTS_PARTICIPANT_SMTP_URL, env.MTS_PARTICIPANT_MAIL_FROM, origin);
     const worker = await startWorker({ ...deps, key, send });
@@ -86,7 +100,7 @@ async function start() {
   };
   const cardCleanup = role === "worker" ? setInterval(expire, 60000) : undefined;
   if (service.server) await serve(service.server, Number(env.PORT ?? 8080));
-  const internal = diagnostics(deps, role, { cardConcurrency, cardBridge });
+  const internal = diagnostics(deps, role, { cardConcurrency, cardBridge, codexSlots });
   await serve(internal, 9091);
   console.log("MTS ready", role);
   let closing = false;

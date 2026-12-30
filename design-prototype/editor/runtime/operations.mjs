@@ -4,7 +4,7 @@ const routes = new Map([
   ["/local/map-results", "map_results"],
   ["/local/card-generation", "card_generation"], ["/local/card-delete", "card_delete"], ["/local/card-hide", "card_hide"],
   ["/admin/api/card-generation", "card_generation_stats"], ["/admin/api/card-intake", "card_intake"],
-  ["/admin/api/card-processing", "card_processing"],
+  ["/admin/api/card-processing", "card_processing"], ["/admin/api/card-provider", "card_provider"],
   ["/admin/api/card-account", "card_account"],
   ["/local/account-register", "account_register"], ["/local/account-resend", "account_resend"],
   ["/local/account-recover", "account_recover"], ["/local/mail-status", "mail_status"],
