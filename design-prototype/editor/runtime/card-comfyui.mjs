@@ -93,6 +93,13 @@ async function read(response, type, limit) {
 
 const json = async response => JSON.parse((await read(response, "application/json", 8192)).toString("utf8"));
 
+function retryDelay(response) {
+  if (response.status !== 429 && response.status !== 503) return 0;
+  const seconds = response.headers.get("retry-after");
+  if (!seconds || !/^\d+$/.test(seconds)) return 0;
+  return Math.min(Number(seconds), 86400) * 1000;
+}
+
 export function createComfyProvider({ baseUrl, token, request = fetch, now = Date.now, pause = sleep }) {
   let url;
   try { url = new URL(baseUrl); } catch { /* Do not include a malformed URL in logs. */ }
@@ -108,13 +115,16 @@ export function createComfyProvider({ baseUrl, token, request = fetch, now = Dat
       headers: { Authorization: "Bearer " + token, "Accept-Encoding": "identity" } });
   };
 
+  let nextHealthAt = 0;
   async function health(signal) {
+    if (now() < nextHealthAt) return false;
     try {
       const response = await call("/health", "GET", signal, 3000);
       if (response.status === 200) {
         const status = await json(response);
         return status?.ok === true && Object.keys(status).length === 1;
       }
+      nextHealthAt = now() + retryDelay(response);
       await response.body?.cancel();
     } catch { /* Unavailable, including malformed responses. */ }
     return false;
@@ -122,12 +132,13 @@ export function createComfyProvider({ baseUrl, token, request = fetch, now = Dat
 
   // This is invoked separately, only once the database has committed the portrait.
   async function acknowledge(jobId, signal) {
-    if (!uuid.test(jobId)) return false;
+    if (!uuid.test(jobId)) return { ok: false };
     try {
       const response = await call("/v1/jobs/" + jobId, "DELETE", signal, 6000);
       await response.body?.cancel();
-      return response.status === 204 || response.status === 410;
-    } catch { return false; }
+      if (response.status === 204 || response.status === 410) return { ok: true };
+      return { ok: false, retryAfterMs: retryDelay(response) };
+    } catch { return { ok: false }; }
   }
 
   async function render(source, { jobId, providerId, startedAt = now(), accepted = false, record,
@@ -200,8 +211,7 @@ export function createComfyProvider({ baseUrl, token, request = fetch, now = Dat
           if (!canSubmit()) throw unknown();
           step = "submit";
         } else if (status === 429 || status === 503) {
-          const retry = response.headers.get("retry-after");
-          if (retry && /^\d+$/.test(retry)) wait = Math.max(wait, Number(retry) * 1000);
+          wait = Math.max(wait, retryDelay(response));
           if (step === "submit") rejected = status === 429 ? "provider_busy" : "provider_down";
         } else if (status >= 400 && status < 500 && !(step === "result" && status === 409)) {
           if (step !== "submit") throw unknown();

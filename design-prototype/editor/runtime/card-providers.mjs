@@ -55,9 +55,15 @@ export async function acknowledgePortraits(store, provider, signal, now = Date.n
   ) UPDATE card_generation_jobs j SET cleanup_at=? FROM due WHERE j.id=due.id RETURNING j.id`,
   now, now + 60000));
   await Promise.all(jobs.map(async ({ id }) => {
-    if (await provider.acknowledge(id, signal)) {
+    const result = await provider.acknowledge(id, signal);
+    if (result.ok) {
       await store.transaction(false, db => db.run(
         "UPDATE card_generation_jobs SET cleanup_at=NULL WHERE id=? AND provider='comfyui'", id));
+    } else if (result.retryAfterMs) {
+      // Respect the response time even if the DELETE itself took several seconds.
+      await store.transaction(false, db => db.run(
+        "UPDATE card_generation_jobs SET cleanup_at=? WHERE id=? AND provider='comfyui' AND cleanup_at=?",
+        Math.max(now + 60000, Date.now() + result.retryAfterMs), id, now + 60000));
     }
   }));
 }

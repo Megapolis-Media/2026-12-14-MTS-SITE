@@ -2,8 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import sharp from "sharp";
 import { createComfyProvider } from "./card-comfyui.mjs";
+import { checkComfy } from "./check-comfyui.mjs";
 import { cardFileLimit } from "./card-generation.mjs";
-import { cardRoute, configuredCardRoutes, portraitReady } from "./card-providers.mjs";
+import { acknowledgePortraits, cardRoute, configuredCardRoutes, portraitReady } from "./card-providers.mjs";
 
 const baseUrl = "https://portrait.example.invalid:8443";
 const token = "test-worker";
@@ -67,7 +68,7 @@ function fixture(...responses) {
   const render = (options = {}, input = source) => provider.render(input, {
     jobId, startedAt: time, record: async id => { events.push("record"); records.push(id); }, ...options,
   });
-  return { ...provider, render, calls, records, waits, events, start: time };
+  return { ...provider, render, calls, records, waits, events, start: time, advance(ms) { time += ms; } };
 }
 
 test("ComfyUI принимает только HTTPS origin и Bearer без пробелов", () => {
@@ -85,10 +86,10 @@ test("ComfyUI проверяет готовность, а DELETE вызывае�
     Response.json({ ok: true, extra: "x".repeat(8192) }), Error("offline"), problem(204), problem(410), problem(409));
   assert.equal(await f.health(), true);
   for (let i = 0; i < 4; i++) assert.equal(await f.health(), false);
-  assert.equal(await f.acknowledge(jobId), true);
-  assert.equal(await f.acknowledge(jobId), true);
-  assert.equal(await f.acknowledge(jobId), false);
-  assert.equal(await f.acknowledge("../health"), false);
+  assert.equal((await f.acknowledge(jobId)).ok, true);
+  assert.equal((await f.acknowledge(jobId)).ok, true);
+  assert.equal((await f.acknowledge(jobId)).ok, false);
+  assert.equal((await f.acknowledge("../health")).ok, false);
   assert.equal(f.calls.length, 8);
   for (const [index, call] of f.calls.entries()) {
     assert.equal(call.method, index < 5 ? "GET" : "DELETE");
@@ -96,6 +97,53 @@ test("ComfyUI проверяет готовность, а DELETE вызывае�
     assert.equal(call.headers.Authorization, "Bearer " + token);
     assert.equal(call.redirect, "error");
   }
+});
+
+test("Предварительная проверка использует только /health и не выводит секреты", async () => {
+  const env = { MTS_PHOTO_BASE_URL: baseUrl, MTS_PHOTO_TOKEN: token };
+  assert.equal((await checkComfy({}, assert.fail)).error, "missing_token");
+  assert.equal((await checkComfy({ ...env, NODE_TLS_REJECT_UNAUTHORIZED: "0" }, assert.fail)).error, "tls_disabled");
+  assert.equal((await checkComfy({ ...env, MTS_PHOTO_BASE_URL: "http://example.invalid" }, assert.fail)).error,
+    "invalid_configuration");
+  for (const status of [200, 401, 403, 503]) {
+    const result = await checkComfy(env, async (url, options) => {
+      assert.equal(url, baseUrl + "/health");
+      assert.equal(options.method, "GET");
+      assert.equal(options.redirect, "error");
+      assert.equal(options.headers.Authorization, "Bearer " + token);
+      return Response.json(status === 200 ? { ok: true } : { message: token }, { status });
+    });
+    assert.equal(result.ready, status === 200);
+    assert.equal(result.status, status);
+    assert.ok(!JSON.stringify(result).includes(token));
+  }
+  const network = await checkComfy(env, async () => { throw Error(token); });
+  assert.equal(network.error, "connection_failed");
+  assert.ok(!JSON.stringify(network).includes(token));
+  assert.equal((await checkComfy(env, async () => Response.json({ ok: false }))).ready, false);
+});
+
+test("Фоновые запросы соблюдают Retry-After и сохраняют задержку очистки в БД", async () => {
+  const f = fixture(problem(503, 45), Response.json({ ok: true }), problem(429, 120));
+  assert.equal(await f.health(), false);
+  f.advance(44000);
+  assert.equal(await f.health(), false);
+  assert.equal(f.calls.length, 1);
+  f.advance(1000);
+  assert.equal(await f.health(), true);
+  const updates = [];
+  const store = { transaction: async (_, run) => run({
+    all: async () => [{ id: jobId }], run: async (...args) => updates.push(args),
+  }) };
+  const now = Date.now();
+  await acknowledgePortraits(store, f, undefined, now);
+  assert.equal(updates.length, 1);
+  const [sql, next, id, lease] = updates[0];
+  assert.match(sql, /SET cleanup_at=\?/);
+  assert.ok(next >= now + 120000);
+  assert.equal(id, jobId);
+  assert.equal(lease, now + 60000);
+  assert.deepEqual(f.events, ["GET", "GET", "DELETE"]);
 });
 
 test("ComfyUI отправляет только mode и PNG, фиксирует приём до опроса и возвращает готовую вырезку", async () => {
